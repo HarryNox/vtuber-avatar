@@ -38,6 +38,8 @@ namespace VTuber.App
         void Awake()
         {
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            try { NativeFace.VT_BeginLatencyCriticalActivity(); }
+            catch (Exception e) { Debug.LogWarning("App Nap could not be disabled: " + e.Message); }
             var args = Environment.GetCommandLineArgs();
             int settingsArg = Array.IndexOf(args, "-vtSettings");
             if (settingsArg >= 0 && settingsArg + 1 < args.Length) SettingsPath = args[settingsArg + 1];
@@ -87,7 +89,7 @@ namespace VTuber.App
         {
             ShowNotice("読み込み中…");
             bool ok = await Avatar.LoadAsync(path);
-            if (!ok && !string.IsNullOrEmpty(Avatar.Error)) ShowNotice(Avatar.Error, 6f);
+            if (!ok && !string.IsNullOrEmpty(Avatar.Error)) ShowNotice(Avatar.Error, Avatar.FileAccessDenied ? 20f : 6f);
             return ok;
         }
 
@@ -141,6 +143,8 @@ namespace VTuber.App
         void Update()
         {
             float dt = Time.deltaTime;
+            if (Avatar.WaitingForFileAccess)
+                ShowNotice("VRMファイルを読む許可を macOS に求めています。表示されたダイアログで「許可」を押してください（ダイアログが見つからない場合は ⌘O でファイルを選び直せます）", 0.5f);
             _fpsTimer += Time.unscaledDeltaTime;
             _fpsFrames++;
             if (_fpsTimer >= 1f)

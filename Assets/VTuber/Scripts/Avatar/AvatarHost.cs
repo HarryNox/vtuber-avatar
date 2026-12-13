@@ -46,24 +46,53 @@ namespace VTuber.Avatar
 
         int _loadVersion;
 
+        // True while the file read is waiting on macOS (typically the "Documents folder" permission prompt).
+        public bool WaitingForFileAccess { get; private set; }
+        public bool FileAccessDenied { get; private set; }
+
         public Vector3 HeadPosition => _realHead != null ? _realHead.position : transform.position + Vector3.up * _headHeight;
         public float HeadHeight => _headHeight;
         public bool HasAvatar => Instance != null;
 
         public async Task<bool> LoadAsync(string path)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            if (string.IsNullOrEmpty(path))
             {
-                Error = "VRMファイルが見つかりません: " + path;
+                Error = "VRMファイルが指定されていません";
                 return false;
             }
             int version = ++_loadVersion;
             Loading = true;
             Error = "";
+
+            // macOS may hold the read until the user answers the "Documents folder" privacy prompt (or refuse it),
+            // so the file is read off the main thread and the app keeps running while it waits.
+            var read = Task.Run(() => File.ReadAllBytes(path));
+            if (await Task.WhenAny(read, Task.Delay(400)) != read)
+            {
+                WaitingForFileAccess = true;
+                try { await read; } catch { }
+                WaitingForFileAccess = false;
+            }
+            if (version != _loadVersion) return false;
+            if (read.IsFaulted || read.IsCanceled)
+            {
+                Loading = false;
+                var e = read.Exception?.GetBaseException();
+                FileAccessDenied = e is UnauthorizedAccessException || (e is IOException && e.Message.Contains("not permitted"));
+                Error = e is FileNotFoundException || e is DirectoryNotFoundException
+                    ? "VRMファイルが見つかりません: " + path
+                    : FileAccessDenied
+                        ? "VRMファイルを読む許可がありません（" + Path.GetFileName(path) + "）。⌘O でファイルを選び直すか、システム設定 → プライバシーとセキュリティ → ファイルとフォルダ で「VTuber Avatar」の「書類」フォルダをオンにしてください"
+                        : "VRMファイルを読めませんでした: " + e?.Message;
+                return false;
+            }
+            FileAccessDenied = false;
+
             Vrm10Instance loaded = null;
             try
             {
-                loaded = await Vrm10.LoadPathAsync(path, canLoadVrm0X: true,
+                loaded = await Vrm10.LoadBytesAsync(read.Result, canLoadVrm0X: true,
                     controlRigGenerationOption: ControlRigGenerationOption.Generate,
                     showMeshes: false,
                     awaitCaller: new RuntimeOnlyAwaitCaller());

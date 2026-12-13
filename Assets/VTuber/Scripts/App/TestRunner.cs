@@ -49,7 +49,20 @@ namespace VTuber.App
 
             VTuber.Avatar.AvatarHost.FitSleeveColliders = Arg("-vtFitColliders", "1") == "1";
             Log($"test start realtime={realtime} out={_out}");
+            if (Arg("-vtUiShots") == "1") StartCoroutine(Heartbeat());
             string vrm = Arg("-vtVrm");
+            if (vrm != null && Arg("-vtUiShots") == "wait")
+            {
+                _ = _app.LoadAvatar(vrm);
+                yield return new WaitForSecondsRealtime(8f);
+                yield return new WaitForEndOfFrame();
+                var shot = ScreenCapture.CaptureScreenshotAsTexture();
+                File.WriteAllBytes(Path.Combine(_out, "ui_waiting.png"), shot.EncodeToPNG());
+                Destroy(shot);
+                Log($"load waiting={_app.Avatar.WaitingForFileAccess} loading={_app.Avatar.Loading} loaded={_app.Avatar.HasAvatar} notice={_app.Notice} frame={Time.frameCount}");
+                Finish();
+                yield break;
+            }
             if (vrm != null)
             {
                 var load = _app.LoadAvatar(vrm);
@@ -107,6 +120,15 @@ namespace VTuber.App
             }
             Log($"frames={frame} duration={Time.time - start:0.00}s");
             Finish();
+        }
+
+        IEnumerator Heartbeat()
+        {
+            while (true)
+            {
+                yield return new WaitForSecondsRealtime(5f);
+                Log($"heartbeat frame={Time.frameCount} realtime={Time.realtimeSinceStartup:0.0}s");
+            }
         }
 
         // Captures the real window, settings UI included, for each settings tab. Needs a non-batchmode run.
