@@ -1,0 +1,329 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using UniGLTF;
+using UnityEngine;
+using UniVRM10;
+using VTuber.App;
+
+namespace VTuber.Avatar
+{
+    public enum Emotion { Neutral, Happy, Angry, Sad, Relaxed, Surprised }
+
+    public sealed class AvatarHost : MonoBehaviour
+    {
+        public Vrm10Instance Instance { get; private set; }
+        public string LoadedPath { get; private set; } = "";
+        public string Title { get; private set; } = "";
+        public bool Loading { get; private set; }
+        public string Error { get; private set; } = "";
+        public event Action Loaded;
+
+        public Emotion Emotion { get; set; }
+        public float EmotionBlendSeconds = 0.25f;
+
+        static readonly ExpressionKey[] EmotionKeys =
+        {
+            ExpressionKey.Neutral, ExpressionKey.Happy, ExpressionKey.Angry, ExpressionKey.Sad, ExpressionKey.Relaxed, ExpressionKey.Surprised,
+        };
+        readonly float[] _emotionWeights = new float[EmotionKeys.Length];
+        readonly HashSet<ExpressionKey> _availableExpressions = new HashSet<ExpressionKey>(ExpressionKey.Comparer);
+        bool _separateBlink;
+
+        readonly List<(SkinnedMeshRenderer renderer, int index, float scale)> _browUp = new List<(SkinnedMeshRenderer, int, float)>();
+        readonly List<(SkinnedMeshRenderer renderer, int index, float scale)> _browDown = new List<(SkinnedMeshRenderer, int, float)>();
+        bool _useSurprisedForBrow;
+
+        Transform _hips, _spine, _chest, _upperChest, _neck, _head;
+        Transform _leftShoulder, _rightShoulder, _leftUpperArm, _rightUpperArm, _leftLowerArm, _rightLowerArm, _leftHand, _rightHand;
+        readonly List<(Transform bone, float side, int segment, bool thumb)> _fingers = new List<(Transform, float, int, bool)>();
+        Transform _realHead;
+        Quaternion _headRest = Quaternion.identity;
+        float _headHeight = 1.4f;
+        float _loadedTime;
+
+        int _loadVersion;
+
+        public Vector3 HeadPosition => _realHead != null ? _realHead.position : transform.position + Vector3.up * _headHeight;
+        public float HeadHeight => _headHeight;
+        public bool HasAvatar => Instance != null;
+
+        public async Task<bool> LoadAsync(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                Error = "VRMファイルが見つかりません: " + path;
+                return false;
+            }
+            int version = ++_loadVersion;
+            Loading = true;
+            Error = "";
+            Vrm10Instance loaded = null;
+            try
+            {
+                loaded = await Vrm10.LoadPathAsync(path, canLoadVrm0X: true,
+                    controlRigGenerationOption: ControlRigGenerationOption.Generate,
+                    showMeshes: false,
+                    awaitCaller: new RuntimeOnlyAwaitCaller());
+            }
+            catch (Exception e)
+            {
+                Error = "VRMを読み込めませんでした: " + e.Message;
+                Debug.LogException(e);
+            }
+            if (version != _loadVersion)
+            {
+                if (loaded != null) Destroy(loaded.gameObject);
+                return false;
+            }
+            Loading = false;
+            if (loaded == null)
+            {
+                if (string.IsNullOrEmpty(Error)) Error = "VRMを読み込めませんでした（対応していない形式の可能性があります）";
+                return false;
+            }
+
+            Unload();
+            Instance = loaded;
+            LoadedPath = path;
+            Title = ReadTitle(loaded, path);
+            Setup(loaded);
+            Loaded?.Invoke();
+            return true;
+        }
+
+        public void Unload()
+        {
+            if (Instance == null) return;
+            var go = Instance.gameObject;
+            Instance = null;
+            _browUp.Clear();
+            _browDown.Clear();
+            _fingers.Clear();
+            _availableExpressions.Clear();
+            Destroy(go);
+            Resources.UnloadUnusedAssets();
+        }
+
+        static string ReadTitle(Vrm10Instance instance, string path)
+        {
+            var meta = instance.Vrm != null ? instance.Vrm.Meta : null;
+            if (meta != null && !string.IsNullOrEmpty(meta.Name)) return meta.Name;
+            return Path.GetFileNameWithoutExtension(path);
+        }
+
+        void Setup(Vrm10Instance instance)
+        {
+            var go = instance.gameObject;
+            go.transform.SetParent(transform, false);
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            instance.UpdateType = Vrm10Instance.UpdateTypes.None;
+            instance.LookAtTargetType = VRM10ObjectLookAt.LookAtTargetTypes.YawPitchValue;
+            instance.DrawLookAtGizmo = false;
+
+            var gltf = go.GetComponent<RuntimeGltfInstance>();
+            if (gltf != null)
+            {
+                gltf.EnableUpdateWhenOffscreen();
+                gltf.ShowMeshes();
+            }
+            foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                r.receiveShadows = true;
+            }
+
+            var rig = instance.Runtime.ControlRig;
+            Transform Bone(HumanBodyBones b) => rig.GetBoneTransform(b);
+            _hips = Bone(HumanBodyBones.Hips);
+            _spine = Bone(HumanBodyBones.Spine);
+            _chest = Bone(HumanBodyBones.Chest);
+            _upperChest = Bone(HumanBodyBones.UpperChest);
+            _neck = Bone(HumanBodyBones.Neck);
+            _head = Bone(HumanBodyBones.Head);
+            _leftShoulder = Bone(HumanBodyBones.LeftShoulder);
+            _rightShoulder = Bone(HumanBodyBones.RightShoulder);
+            _leftUpperArm = Bone(HumanBodyBones.LeftUpperArm);
+            _rightUpperArm = Bone(HumanBodyBones.RightUpperArm);
+            _leftLowerArm = Bone(HumanBodyBones.LeftLowerArm);
+            _rightLowerArm = Bone(HumanBodyBones.RightLowerArm);
+            _leftHand = Bone(HumanBodyBones.LeftHand);
+            _rightHand = Bone(HumanBodyBones.RightHand);
+            for (int b = (int)HumanBodyBones.LeftThumbProximal; b <= (int)HumanBodyBones.RightLittleDistal; b++)
+            {
+                var t = Bone((HumanBodyBones)b);
+                if (t == null) continue;
+                bool left = b <= (int)HumanBodyBones.LeftLittleDistal;
+                int local = (b - (int)HumanBodyBones.LeftThumbProximal) % 15;
+                _fingers.Add((t, left ? 1f : -1f, local % 3, local < 3));
+            }
+
+            instance.TryGetBoneTransform(HumanBodyBones.Head, out _realHead);
+            if (_realHead != null) _headRest = Quaternion.Inverse(transform.rotation) * _realHead.rotation;
+            _headHeight = _realHead != null ? _realHead.position.y - transform.position.y : 1.4f;
+
+            foreach (var key in instance.Runtime.Expression.ExpressionKeys)
+                _availableExpressions.Add(key);
+            _separateBlink = _availableExpressions.Contains(ExpressionKey.BlinkLeft) && _availableExpressions.Contains(ExpressionKey.BlinkRight);
+
+            FindBrowShapes(go);
+            Array.Clear(_emotionWeights, 0, _emotionWeights.Length);
+            _loadedTime = Time.time;
+        }
+
+        void FindBrowShapes(GameObject root)
+        {
+            _browUp.Clear();
+            _browDown.Clear();
+            foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                var mesh = smr.sharedMesh;
+                if (mesh == null) continue;
+                for (int i = 0; i < mesh.blendShapeCount; i++)
+                {
+                    string n = mesh.GetBlendShapeName(i).ToLowerInvariant();
+                    if (n.Contains("brw_surprised") || n == "browinnerup" || n.EndsWith("browinnerup") || n.Contains("browouterup"))
+                        _browUp.Add((smr, i, n.Contains("browouterup") ? 0.6f : 1f));
+                    else if (n.Contains("brw_angry") || n.Contains("browdown"))
+                        _browDown.Add((smr, i, 1f));
+                }
+            }
+            _useSurprisedForBrow = _browUp.Count == 0 && _availableExpressions.Contains(ExpressionKey.Surprised);
+        }
+
+        public void Apply(in AvatarPose pose, AppSettings s, float time, float dt)
+        {
+            if (Instance == null) return;
+            var runtime = Instance.Runtime;
+
+            float breath = Mathf.Sin(time * 2f * Mathf.PI / 4.6f) * s.breathing;
+            float breathIn = (breath + s.breathing) * 0.5f;
+            float idle = s.idleMotion;
+            float n1 = (Mathf.PerlinNoise(time * 0.13f, 0.3f) - 0.5f) * 2f;
+            float n2 = (Mathf.PerlinNoise(0.7f, time * 0.11f) - 0.5f) * 2f;
+            float n3 = (Mathf.PerlinNoise(time * 0.17f, 5.1f) - 0.5f) * 2f;
+            float headNoise = Mathf.Lerp(1f, 0.35f, pose.TrackingWeight) * idle;
+
+            float yaw = pose.HeadYaw + n1 * 1.6f * headNoise;
+            float pitch = pose.HeadPitch + n2 * 1.2f * headNoise;
+            float roll = pose.HeadRoll + n3 * 1.0f * headNoise;
+
+            float follow = Mathf.Clamp01(s.bodyFollow);
+            float bodyYaw = yaw * follow + n1 * 1.2f * idle;
+            float bodyRoll = roll * follow * 0.5f + pose.LeanRoll + n3 * 0.6f * idle;
+            float bodyPitch = pitch * follow * 0.25f + pose.LeanPitch;
+
+            bool hasUpperChest = _upperChest != null;
+            bool hasChest = _chest != null;
+            float wSpine = hasChest ? 0.4f : 1f;
+            float wChest = hasChest ? (hasUpperChest ? 0.35f : 0.6f) : 0f;
+            float wUpper = hasUpperChest ? 0.25f : 0f;
+
+            SetRotation(_spine, bodyPitch * wSpine - breath * 0.5f, bodyYaw * wSpine, bodyRoll * wSpine);
+            SetRotation(_chest, bodyPitch * wChest - breath * 0.9f, bodyYaw * wChest, bodyRoll * wChest);
+            SetRotation(_upperChest, bodyPitch * wUpper - breath * 0.5f, bodyYaw * wUpper, bodyRoll * wUpper);
+
+            float headYaw = yaw - bodyYaw;
+            float headRoll = roll - bodyRoll;
+            float headPitch = pitch - bodyPitch + breath * 0.6f;
+            if (_neck != null)
+            {
+                SetRotation(_neck, headPitch * 0.35f, headYaw * 0.35f, headRoll * 0.35f);
+                SetRotation(_head, headPitch * 0.65f, headYaw * 0.65f, headRoll * 0.65f);
+            }
+            else
+            {
+                SetRotation(_head, headPitch, headYaw, headRoll);
+            }
+
+            float shoulderLift = breathIn * 1.4f;
+            if (_leftShoulder != null) _leftShoulder.localRotation = Quaternion.AngleAxis(-shoulderLift, Vector3.forward);
+            if (_rightShoulder != null) _rightShoulder.localRotation = Quaternion.AngleAxis(shoulderLift, Vector3.forward);
+
+            float arm = s.armAngle - shoulderLift + n2 * 0.8f * idle;
+            float forward = 9f + breath * 0.6f;
+            if (_leftUpperArm != null) _leftUpperArm.localRotation = Quaternion.AngleAxis(arm, Vector3.forward) * Quaternion.AngleAxis(forward, Vector3.up);
+            if (_rightUpperArm != null) _rightUpperArm.localRotation = Quaternion.AngleAxis(-arm, Vector3.forward) * Quaternion.AngleAxis(-forward, Vector3.up);
+            if (_leftLowerArm != null) _leftLowerArm.localRotation = Quaternion.AngleAxis(14f, Vector3.up);
+            if (_rightLowerArm != null) _rightLowerArm.localRotation = Quaternion.AngleAxis(-14f, Vector3.up);
+            if (_leftHand != null) _leftHand.localRotation = Quaternion.AngleAxis(6f, Vector3.forward) * Quaternion.AngleAxis(-8f, Vector3.right);
+            if (_rightHand != null) _rightHand.localRotation = Quaternion.AngleAxis(-6f, Vector3.forward) * Quaternion.AngleAxis(-8f, Vector3.right);
+            foreach (var (bone, side, segment, thumb) in _fingers)
+            {
+                if (thumb)
+                    bone.localRotation = Quaternion.AngleAxis(side * (segment == 0 ? 8f : 10f), Vector3.up);
+                else
+                    bone.localRotation = Quaternion.AngleAxis(side * (segment == 0 ? 12f : segment == 1 ? 18f : 12f), Vector3.forward);
+            }
+
+            float emotionRate = EmotionBlendSeconds > 0f ? dt / EmotionBlendSeconds : 1f;
+            for (int i = 0; i < EmotionKeys.Length; i++)
+                _emotionWeights[i] = Mathf.MoveTowards(_emotionWeights[i], (int)Emotion == i && i != 0 ? 1f : 0f, emotionRate);
+            float emotionTotal = 0f;
+            for (int i = 1; i < EmotionKeys.Length; i++) emotionTotal = Mathf.Max(emotionTotal, _emotionWeights[i]);
+
+            var expression = runtime.Expression;
+            for (int i = 1; i < EmotionKeys.Length; i++)
+                if (i != (int)Emotion.Surprised || !_useSurprisedForBrow) expression.SetWeight(EmotionKeys[i], _emotionWeights[i]);
+
+            float blinkL = pose.BlinkLeft, blinkR = pose.BlinkRight;
+            float mouthScale = 1f - emotionTotal * 0.3f;
+            if (_separateBlink)
+            {
+                expression.SetWeight(ExpressionKey.Blink, 0f);
+                expression.SetWeight(ExpressionKey.BlinkLeft, blinkL);
+                expression.SetWeight(ExpressionKey.BlinkRight, blinkR);
+            }
+            else
+            {
+                expression.SetWeight(ExpressionKey.Blink, Mathf.Max(blinkL, blinkR));
+            }
+            expression.SetWeight(ExpressionKey.Aa, pose.Aa * mouthScale);
+            expression.SetWeight(ExpressionKey.Ih, pose.Ih * mouthScale);
+            expression.SetWeight(ExpressionKey.Ou, pose.Ou * mouthScale);
+            expression.SetWeight(ExpressionKey.Ee, pose.Ee * mouthScale);
+            expression.SetWeight(ExpressionKey.Oh, pose.Oh * mouthScale);
+
+            float browUp = Mathf.Clamp01(pose.BrowUp) * (1f - emotionTotal);
+            float browDown = Mathf.Clamp01(-pose.BrowUp) * (1f - emotionTotal);
+            if (_useSurprisedForBrow)
+            {
+                float surprised = Mathf.Max(_emotionWeights[(int)Emotion.Surprised], browUp * 0.35f);
+                expression.SetWeight(ExpressionKey.Surprised, surprised);
+            }
+
+            runtime.LookAt.SetYawPitchManually(pose.LookYaw, pose.LookPitch);
+            runtime.Process();
+
+            foreach (var (r, index, scale) in _browUp) r.SetBlendShapeWeight(index, browUp * scale * 100f);
+            foreach (var (r, index, scale) in _browDown) r.SetBlendShapeWeight(index, browDown * scale * 100f);
+        }
+
+        static void SetRotation(Transform t, float pitch, float yaw, float roll)
+        {
+            if (t != null) t.localRotation = Quaternion.Euler(pitch, yaw, roll);
+        }
+
+        public float SecondsSinceLoad => Time.time - _loadedTime;
+
+        // Actual head bone rotation relative to its rest pose, as (pitch, yaw, roll) in avatar space.
+        public Vector3 HeadBoneAngles
+        {
+            get
+            {
+                if (_realHead == null) return Vector3.zero;
+                var q = Quaternion.Inverse(transform.rotation) * _realHead.rotation * Quaternion.Inverse(_headRest);
+                var e = q.eulerAngles;
+                return new Vector3(Mathf.DeltaAngle(0, e.x), Mathf.DeltaAngle(0, e.y), Mathf.DeltaAngle(0, e.z));
+            }
+        }
+
+        public float ActualWeight(ExpressionKey key)
+        {
+            if (Instance == null) return 0f;
+            return Instance.Runtime.Expression.ActualWeights.TryGetValue(key, out var w) ? w : 0f;
+        }
+    }
+}
