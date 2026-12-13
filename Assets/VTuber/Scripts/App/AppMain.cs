@@ -1,0 +1,189 @@
+using System;
+using System.Threading.Tasks;
+using Klak.Syphon;
+using UnityEngine;
+using VTuber.Audio;
+using VTuber.Avatar;
+using VTuber.Output;
+using VTuber.Tracking;
+
+namespace VTuber.App
+{
+    public sealed class AppMain : MonoBehaviour
+    {
+        [SerializeField] Shader _compositeShader = default;
+        [SerializeField] Shader _previewShader = default;
+        [SerializeField] SyphonResources _syphonResources = default;
+
+        public AppSettings Settings { get; private set; }
+        public FaceTracker Tracker { get; private set; }
+        public FaceSolver Solver { get; } = new FaceSolver();
+        public LipSync LipSync { get; private set; }
+        public AvatarHost Avatar { get; private set; }
+        public OutputRenderer Output { get; private set; }
+        public Shader PreviewShader => _previewShader;
+        public AvatarPose Pose { get; private set; }
+        public string Notice { get; private set; } = "";
+        public float RenderFps { get; private set; }
+        public bool TestMode { get; private set; }
+        public string SettingsPath { get; private set; }
+
+        int _observationSequence = -1;
+        float _saveTimer = -1f;
+        float _noticeTimer;
+        float _fpsTimer;
+        int _fpsFrames;
+
+        void Awake()
+        {
+            var args = Environment.GetCommandLineArgs();
+            int settingsArg = Array.IndexOf(args, "-vtSettings");
+            if (settingsArg >= 0 && settingsArg + 1 < args.Length) SettingsPath = args[settingsArg + 1];
+            TestMode = Array.IndexOf(args, "-vtTest") >= 0;
+            Settings = AppSettings.Load(SettingsPath);
+            QualitySettings.vSyncCount = 0;
+            Application.runInBackground = true;
+
+            Tracker = new GameObject("Face Tracker").AddComponent<FaceTracker>();
+            Tracker.transform.SetParent(transform, false);
+            LipSync = new GameObject("Lip Sync").AddComponent<LipSync>();
+            LipSync.transform.SetParent(transform, false);
+            Avatar = new GameObject("Avatar").AddComponent<AvatarHost>();
+            Output = new GameObject("Output").AddComponent<OutputRenderer>();
+            Output.Initialize(Avatar, _compositeShader, _syphonResources);
+            Avatar.Loaded += () =>
+            {
+                Settings.vrmPath = Avatar.LoadedPath;
+                MarkDirty();
+                ShowNotice("読み込みました: " + Avatar.Title);
+            };
+            gameObject.AddComponent<SettingsUI>();
+            if (TestMode) gameObject.AddComponent<TestRunner>();
+        }
+
+        void Start()
+        {
+            ApplySettings();
+            Solver.ResetAdaptation(Settings.calibration);
+            if (TestMode) return;
+
+            try { NativeFace.VT_RequestCameraAndMicrophone(); }
+            catch (Exception e) { Debug.LogWarning(e.Message); }
+            Tracker.StartCamera(Settings.cameraDevice, Settings.cameraWidth, Settings.cameraHeight, Settings.cameraFps);
+            if (Settings.lipSyncMode != LipSyncMode.CameraOnly) LipSync.StartMicrophone(Settings.micDevice);
+            if (!string.IsNullOrEmpty(Settings.vrmPath)) _ = LoadAvatar(Settings.vrmPath);
+        }
+
+        public void ApplySettings()
+        {
+            Application.targetFrameRate = Mathf.Clamp(Settings.targetFps, 30, 144);
+            Output.Apply(Settings);
+            MarkDirty();
+        }
+
+        public async Task<bool> LoadAvatar(string path)
+        {
+            ShowNotice("読み込み中…");
+            bool ok = await Avatar.LoadAsync(path);
+            if (!ok && !string.IsNullOrEmpty(Avatar.Error)) ShowNotice(Avatar.Error, 6f);
+            return ok;
+        }
+
+        public void PickAvatar()
+        {
+            string path = null;
+            try { path = NativeFace.OpenFileDialog("VRMファイルを選択してください", "vrm"); }
+            catch (Exception e) { ShowNotice("ファイル選択を開けません: " + e.Message, 5f); }
+            if (!string.IsNullOrEmpty(path)) _ = LoadAvatar(path);
+        }
+
+        public void Calibrate()
+        {
+            if (!Solver.Tracking)
+            {
+                ShowNotice("顔が見つかりません。カメラに正面を向けてからもう一度お試しください", 4f);
+                return;
+            }
+            ShowNotice("キャリブレーション中… 正面を向いて自然な表情でいてください", 1.5f);
+            Solver.StartCalibration(c =>
+            {
+                if (c == null)
+                {
+                    ShowNotice("キャリブレーションに失敗しました（顔が安定して映っていません）", 4f);
+                    return;
+                }
+                Settings.calibration = c;
+                MarkDirty();
+                ShowNotice("キャリブレーションしました");
+            });
+        }
+
+        public void RestartCamera() => Tracker.StartCamera(Settings.cameraDevice, Settings.cameraWidth, Settings.cameraHeight, Settings.cameraFps);
+
+        public void RestartMicrophone()
+        {
+            if (Settings.lipSyncMode == LipSyncMode.CameraOnly) LipSync.StopInput();
+            else LipSync.StartMicrophone(Settings.micDevice);
+        }
+
+        public void MarkDirty() => _saveTimer = 1f;
+
+        public void ShowNotice(string message, float seconds = 3f)
+        {
+            Notice = message;
+            _noticeTimer = seconds;
+        }
+
+        void Update()
+        {
+            float dt = Time.deltaTime;
+            _fpsTimer += Time.unscaledDeltaTime;
+            _fpsFrames++;
+            if (_fpsTimer >= 1f)
+            {
+                RenderFps = _fpsFrames / _fpsTimer;
+                _fpsFrames = 0;
+                _fpsTimer = 0f;
+            }
+            if (_noticeTimer > 0f && (_noticeTimer -= Time.unscaledDeltaTime) <= 0f) Notice = "";
+            if (_saveTimer > 0f && (_saveTimer -= Time.unscaledDeltaTime) <= 0f && !TestMode) Settings.Save(SettingsPath);
+
+            if (Tracker.TryGetLatest(ref _observationSequence, out var observation))
+                Solver.Observe(observation, Settings, dt);
+            var pose = Solver.Update(Settings, dt, Time.time);
+            LipSync.Mix(Settings, Solver.CameraMouthOpen, Solver.CameraMouthWide, dt);
+            pose.Aa = LipSync.Aa;
+            pose.Ih = LipSync.Ih;
+            pose.Ou = LipSync.Ou;
+            pose.Ee = LipSync.Ee;
+            pose.Oh = LipSync.Oh;
+            Pose = pose;
+
+            if (!TestMode) HandleHotkeys();
+        }
+
+        void LateUpdate()
+        {
+            Output.UpdateFraming(Settings);
+            Avatar.Apply(Pose, Settings, Time.time, Time.deltaTime);
+            Output.Render();
+        }
+
+        void HandleHotkeys()
+        {
+            if (GUIUtility.keyboardControl != 0) return;
+            if (Input.GetKeyDown(KeyCode.C)) Calibrate();
+            if (Input.GetKeyDown(KeyCode.Alpha1)) Avatar.Emotion = Emotion.Neutral;
+            if (Input.GetKeyDown(KeyCode.Alpha2)) Avatar.Emotion = Emotion.Happy;
+            if (Input.GetKeyDown(KeyCode.Alpha3)) Avatar.Emotion = Emotion.Angry;
+            if (Input.GetKeyDown(KeyCode.Alpha4)) Avatar.Emotion = Emotion.Sad;
+            if (Input.GetKeyDown(KeyCode.Alpha5)) Avatar.Emotion = Emotion.Relaxed;
+            if (Input.GetKeyDown(KeyCode.Alpha6)) Avatar.Emotion = Emotion.Surprised;
+        }
+
+        void OnApplicationQuit()
+        {
+            if (!TestMode) Settings.Save(SettingsPath);
+        }
+    }
+}

@@ -1,0 +1,21 @@
+{
+    "name": "VTuber.Runtime",
+    "rootNamespace": "VTuber",
+    "references": [
+        "VRM10",
+        "UniGLTF",
+        "UniGLTF.Utils",
+        "UniHumanoid",
+        "VRM10.MToon10",
+        "Klak.Syphon.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

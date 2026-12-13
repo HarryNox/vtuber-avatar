@@ -1,0 +1,239 @@
+using System;
+using System.Collections;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+using UnityEngine.Profiling;
+using UniVRM10;
+
+namespace VTuber.App
+{
+    // Headless verification mode, enabled with -vtTest. Drives the app from files and records what the avatar does.
+    public sealed class TestRunner : MonoBehaviour
+    {
+        AppMain _app;
+        string _out;
+        StreamWriter _log, _perf;
+        readonly StringBuilder _line = new StringBuilder(512);
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        void Awake() => _app = GetComponent<AppMain>();
+
+        static string Arg(string name, string fallback = null)
+        {
+            var args = Environment.GetCommandLineArgs();
+            int i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
+        }
+
+        static float ArgF(string name, float fallback) => float.TryParse(Arg(name), NumberStyles.Float, Inv, out var v) ? v : fallback;
+
+        IEnumerator Start()
+        {
+            _out = Arg("-vtOut", Path.Combine(Application.temporaryCachePath, "vt-test"));
+            Directory.CreateDirectory(Path.Combine(_out, "frames"));
+            var s = _app.Settings;
+            s.syphonEnabled = Arg("-vtSyphon", "0") == "1";
+            s.mirror = Arg("-vtMirror", "1") == "1";
+            s.targetFps = 60;
+            if (Arg("-vtBackground") == "green") s.background = BackgroundMode.Green;
+            s.outputWidth = (int)ArgF("-vtWidth", 1280);
+            s.outputHeight = (int)ArgF("-vtHeight", 720);
+            _app.ApplySettings();
+
+            bool realtime = Arg("-vtRealtime", "0") == "1";
+            if (!realtime) Time.captureFramerate = 30;
+            _app.Tracker.VideoFollowsGameTime = !realtime;
+            _app.Tracker.Synchronous = !realtime;
+
+            Log($"test start realtime={realtime} out={_out}");
+            string vrm = Arg("-vtVrm");
+            if (vrm != null)
+            {
+                var load = _app.LoadAvatar(vrm);
+                while (!load.IsCompleted) yield return null;
+                Log($"vrm loaded={load.Result} title={_app.Avatar.Title} error={_app.Avatar.Error}");
+            }
+
+            float soakMinutes = ArgF("-vtSoakMinutes", 0f);
+            int swapCount = (int)ArgF("-vtSwapCount", 0f);
+            string video = Arg("-vtVideo");
+            string audio = Arg("-vtAudio");
+            if (video != null) _app.Tracker.StartVideo(video, loop: soakMinutes > 0f);
+            if (audio != null) _app.LipSync.StartFile(audio, loop: soakMinutes > 0f);
+
+            if (swapCount > 0)
+            {
+                yield return SwapTest(vrm, Arg("-vtVrm2", vrm), swapCount);
+                Finish();
+                yield break;
+            }
+
+            if (soakMinutes > 0f)
+            {
+                yield return Soak(soakMinutes);
+                Finish();
+                yield break;
+            }
+
+            float maxSeconds = ArgF("-vtSeconds", 60f);
+            int captureEvery = (int)ArgF("-vtCaptureEvery", 30f);
+            int calibrateAt = (int)ArgF("-vtCalibrateFrame", -1f);
+            OpenLog();
+            int frame = 0;
+            float start = Time.time;
+            while (Time.time - start < maxSeconds)
+            {
+                yield return new WaitForEndOfFrame();
+                if (frame == calibrateAt) _app.Calibrate();
+                WriteRow(frame);
+                if (captureEvery > 0 && frame % captureEvery == 0) Capture(frame);
+                frame++;
+                bool videoDone = video == null || _app.Tracker.VideoFinished;
+                bool audioDone = audio == null || _app.LipSync.FileFinished;
+                if (videoDone && audioDone && frame > 30) break;
+            }
+            Log($"frames={frame} duration={Time.time - start:0.00}s");
+            Finish();
+        }
+
+        IEnumerator SwapTest(string a, string b, int count)
+        {
+            OpenPerf();
+            for (int i = 0; i < count; i++)
+            {
+                var load = _app.LoadAvatar(i % 2 == 0 ? b : a);
+                while (!load.IsCompleted) yield return null;
+                for (int f = 0; f < 10; f++) yield return null;
+                GC.Collect();
+                yield return Resources.UnloadUnusedAssets();
+                WritePerf($"swap{i}");
+                if (!load.Result) Log("swap failed: " + _app.Avatar.Error);
+            }
+            Capture(9999);
+        }
+
+        IEnumerator Soak(float minutes)
+        {
+            OpenPerf();
+            float start = Time.realtimeSinceStartup;
+            float next = 0f;
+            int captures = 0;
+            while (Time.realtimeSinceStartup - start < minutes * 60f)
+            {
+                yield return null;
+                float elapsed = Time.realtimeSinceStartup - start;
+                if (elapsed >= next)
+                {
+                    WritePerf($"{elapsed:0}");
+                    next += 10f;
+                    if (captures < 4 && elapsed >= captures * minutes * 20f)
+                    {
+                        Capture(100000 + captures);
+                        captures++;
+                    }
+                }
+            }
+        }
+
+        void OpenLog()
+        {
+            _log = new StreamWriter(Path.Combine(_out, "log.csv"), false, new UTF8Encoding(false));
+            _log.WriteLine("frame,time,found,confidence,obs_yaw,obs_pitch,obs_roll,obs_eyeL,obs_eyeR,obs_mouth,obs_mouthW,obs_brow,obs_gazeX," +
+                           "tracking,head_yaw,head_pitch,head_roll,lean_roll,blinkL,blinkR,brow,look_yaw,look_pitch," +
+                           "aa,ih,ou,ee,oh,audio_level,p_a,p_i,p_u,p_e,p_o," +
+                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps");
+        }
+
+        void WriteRow(int frame)
+        {
+            var o = _app.Solver.LastObservation;
+            var p = _app.Pose;
+            var an = _app.LipSync.Analyzer;
+            var bone = _app.Avatar.HeadBoneAngles;
+            var av = _app.Avatar;
+            _line.Clear();
+            Append(frame).Append(Time.time).Append(o.Found ? 1 : 0).Append(o.Confidence)
+                .Append(o.Yaw).Append(o.Pitch).Append(o.Roll).Append(o.EyeLeft).Append(o.EyeRight).Append(o.MouthOpen).Append(o.MouthWidth)
+                .Append((o.BrowLeft + o.BrowRight) * 0.5f).Append(o.GazeX)
+                .Append(p.TrackingWeight).Append(p.HeadYaw).Append(p.HeadPitch).Append(p.HeadRoll).Append(p.LeanRoll)
+                .Append(p.BlinkLeft).Append(p.BlinkRight).Append(p.BrowUp).Append(p.LookYaw).Append(p.LookPitch)
+                .Append(p.Aa).Append(p.Ih).Append(p.Ou).Append(p.Ee).Append(p.Oh).Append(an.Level);
+            for (int i = 0; i < 5; i++) Append(an.Probabilities[i]);
+            Append(bone.x).Append(bone.y).Append(bone.z)
+                .Append(av.ActualWeight(ExpressionKey.BlinkLeft)).Append(av.ActualWeight(ExpressionKey.BlinkRight))
+                .Append(av.ActualWeight(ExpressionKey.Aa)).Append(av.ActualWeight(ExpressionKey.Ih)).Append(av.ActualWeight(ExpressionKey.Ou))
+                .Append(av.ActualWeight(ExpressionKey.Ee)).Append(av.ActualWeight(ExpressionKey.Oh))
+                .Append(_app.Tracker.TrackingFps).Append(_app.Tracker.ProcessMs).Append(_app.RenderFps);
+            _line.Length--;
+            _log.WriteLine(_line.ToString());
+        }
+
+        TestRunner Append(float v)
+        {
+            _line.Append(v.ToString("0.####", Inv)).Append(',');
+            return this;
+        }
+
+        void OpenPerf()
+        {
+            _perf = new StreamWriter(Path.Combine(_out, "perf.csv"), false, new UTF8Encoding(false));
+            _perf.WriteLine("label,realtime,frame,render_fps,track_fps,process_ms,mono_used_mb,mono_heap_mb,unity_allocated_mb,unity_reserved_mb,gfx_mb,gc_count,tracking");
+        }
+
+        void WritePerf(string label)
+        {
+            const float mb = 1f / (1024f * 1024f);
+            _perf.WriteLine(string.Join(",", label,
+                Time.realtimeSinceStartup.ToString("0.0", Inv), Time.frameCount,
+                _app.RenderFps.ToString("0.0", Inv), _app.Tracker.TrackingFps.ToString("0.0", Inv), _app.Tracker.ProcessMs.ToString("0.0", Inv),
+                (Profiler.GetMonoUsedSizeLong() * mb).ToString("0.0", Inv), (Profiler.GetMonoHeapSizeLong() * mb).ToString("0.0", Inv),
+                (Profiler.GetTotalAllocatedMemoryLong() * mb).ToString("0.0", Inv), (Profiler.GetTotalReservedMemoryLong() * mb).ToString("0.0", Inv),
+                (Profiler.GetAllocatedMemoryForGraphicsDriver() * mb).ToString("0.0", Inv), GC.CollectionCount(0),
+                _app.Solver.TrackingWeight.ToString("0.00", Inv)));
+            _perf.Flush();
+        }
+
+        void Capture(int frame)
+        {
+            var rt = _app.Output.Output;
+            if (rt == null) return;
+            SavePng(rt, Path.Combine(_out, "frames", $"out_{frame:D6}.png"));
+            var src = _app.Tracker.SourceTexture;
+            if (src != null && src.width > 16)
+            {
+                var tmp = RenderTexture.GetTemporary(src.width, src.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                Graphics.Blit(src, tmp);
+                SavePng(tmp, Path.Combine(_out, "frames", $"src_{frame:D6}.png"));
+                RenderTexture.ReleaseTemporary(tmp);
+            }
+        }
+
+        static void SavePng(RenderTexture rt, string path)
+        {
+            var prev = RenderTexture.active;
+            RenderTexture.active = rt;
+            var tex = new Texture2D(rt.width, rt.height, TextureFormat.RGBA32, false);
+            tex.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+            tex.Apply();
+            RenderTexture.active = prev;
+            File.WriteAllBytes(path, tex.EncodeToPNG());
+            Destroy(tex);
+        }
+
+        void Log(string message)
+        {
+            Debug.Log("[VTTest] " + message);
+            File.AppendAllText(Path.Combine(_out, "test.log"), message + "\n");
+        }
+
+        void Finish()
+        {
+            _log?.Dispose();
+            _perf?.Dispose();
+            Log("test finished");
+            Application.Quit(0);
+        }
+    }
+}
