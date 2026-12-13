@@ -18,6 +18,14 @@ namespace VTuber.App
         AppMain _app;
         bool _panelOpen = true;
         int _tab;
+
+        public int Tab
+        {
+            get => _tab;
+            set => _tab = Mathf.Clamp(value, 0, Tabs.Length - 1);
+        }
+
+        public static int TabCount => Tabs.Length;
         Vector2 _scroll;
         Font _font;
         GUIStyle _box, _header, _small, _notice, _value;

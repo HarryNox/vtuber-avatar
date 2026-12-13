@@ -18,6 +18,9 @@ namespace VTuber.Tracking
         public bool Calibrating => _calibrationRemaining > 0f;
 
         const float LostDelay = 0.35f;
+        const float MaxReliableRoll = 50f;
+        const float MaxReliableYaw = 65f;
+        const float OutputSmoothTime = 0.055f;
         const float ReturnSeconds = 0.9f;
 
         readonly OneEuroFilter _yaw = new OneEuroFilter(1.5f, 0.02f);
@@ -84,6 +87,8 @@ namespace VTuber.Tracking
             float yaw = Mathf.DeltaAngle(c.yaw, o.Yaw);
             float pitch = Mathf.DeltaAngle(c.pitch, o.Pitch);
             float roll = Mathf.DeltaAngle(c.roll, o.Roll);
+            if (Mathf.Abs(roll) > MaxReliableRoll || Mathf.Abs(yaw) > MaxReliableYaw)
+                return;
 
             if (_hasValue && !fresh)
             {
@@ -128,10 +133,11 @@ namespace VTuber.Tracking
             _eyeL.Filter(Openness(eyeL, _eyeOpenRefL, s), dt);
             _eyeR.Filter(Openness(eyeR, _eyeOpenRefR, s), dt);
 
-            float brow = (o.BrowLeft + o.BrowRight) * 0.5f + _pitch.Value * 0.0012f;
+            float brow = (o.BrowLeft + o.BrowRight) * 0.5f + _pitch.Value * 0.00175f - Mathf.Abs(_yaw.Value) * 0.0021f;
             if (float.IsNaN(_browRef)) _browRef = brow;
             _browRef = Mathf.Lerp(_browRef, brow, dt * 0.01f);
-            _brow.Filter((brow - _browRef) / 0.045f, dt);
+            float browDelta = (brow - _browRef) / 0.07f;
+            _brow.Filter(Mathf.Sign(browDelta) * Mathf.Max(0f, Mathf.Abs(browDelta) - 0.25f) / 0.75f, dt);
 
             if (float.IsNaN(_mouthClosedRef)) _mouthClosedRef = o.MouthOpen;
             if (o.MouthOpen < _mouthClosedRef) _mouthClosedRef = Mathf.Lerp(_mouthClosedRef, o.MouthOpen, dt * 0.5f);
@@ -234,9 +240,9 @@ namespace VTuber.Tracking
             float w = Smooth(_trackingWeight);
 
             float mirror = s.mirror ? 1f : -1f;
-            float yaw = Mathf.Clamp(_yaw.Value * s.headYawGain, -70f, 70f);
-            float pitch = Mathf.Clamp(_pitch.Value * s.headPitchGain, -45f, 45f);
-            float roll = Mathf.Clamp(_roll.Value * s.headRollGain, -45f, 45f);
+            float yaw = SoftClamp(_yaw.Value * s.headYawGain, 60f);
+            float pitch = SoftClamp(_pitch.Value * s.headPitchGain, 35f);
+            float roll = SoftClamp(_roll.Value * s.headRollGain, 30f);
 
             var target = new AvatarPose
             {
@@ -277,8 +283,36 @@ namespace VTuber.Tracking
             CameraMouthOpen = mouthOpen;
             CameraMouthWide = wide;
 
-            _pose = target;
+            SmoothTowards(ref _pose.HeadYaw, ref _velocity[0], target.HeadYaw, dt);
+            SmoothTowards(ref _pose.HeadPitch, ref _velocity[1], target.HeadPitch, dt);
+            SmoothTowards(ref _pose.HeadRoll, ref _velocity[2], target.HeadRoll, dt);
+            SmoothTowards(ref _pose.LeanRoll, ref _velocity[3], target.LeanRoll, dt);
+            SmoothTowards(ref _pose.LeanPitch, ref _velocity[4], target.LeanPitch, dt);
+            SmoothTowards(ref _pose.LookYaw, ref _velocity[5], target.LookYaw, dt);
+            SmoothTowards(ref _pose.LookPitch, ref _velocity[6], target.LookPitch, dt);
+            SmoothTowards(ref _pose.BrowUp, ref _velocity[7], target.BrowUp, dt);
+            _pose.BlinkLeft = target.BlinkLeft;
+            _pose.BlinkRight = target.BlinkRight;
+            _pose.TrackingWeight = target.TrackingWeight;
             return _pose;
+        }
+
+        readonly float[] _velocity = new float[8];
+
+        static void SmoothTowards(ref float value, ref float velocity, float target, float dt)
+        {
+            if (dt <= 0f) return;
+            value = Mathf.SmoothDamp(value, target, ref velocity, OutputSmoothTime, Mathf.Infinity, dt);
+        }
+
+        // Linear near zero, eases into the limit instead of hitting it.
+        static float SoftClamp(float x, float limit)
+        {
+            float knee = limit * 0.7f;
+            float a = Mathf.Abs(x);
+            if (a <= knee) return x;
+            float over = (a - knee) / (limit - knee);
+            return Mathf.Sign(x) * (knee + (limit - knee) * (1f - Mathf.Exp(-over)));
         }
 
         static float Shape(float blink)

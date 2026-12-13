@@ -67,16 +67,16 @@ namespace VTuber.App
         public int targetFps = 60;
 
         public float viewFov = 22f;
-        public float viewDistance = 1.9f;
-        public float viewHeight = -0.18f;
+        public float viewDistance = 2.0f;
+        public float viewHeight = -0.1f;
         public float viewOffsetX = 0f;
         public float avatarYaw = 0f;
 
-        public float lightIntensity = 1.05f;
+        public float lightIntensity = 0.9f;
         public float lightYaw = -25f;
         public float lightPitch = 30f;
-        public float ambient = 0.55f;
-        public float rimLight = 0.35f;
+        public float ambient = 0.25f;
+        public float rimLight = 0.25f;
 
         public bool showCameraPreview = true;
         public float uiScale = 1f;

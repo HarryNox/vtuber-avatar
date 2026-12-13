@@ -7,7 +7,7 @@ using UnityEngine.Video;
 
 namespace VTuber.Tracking
 {
-    public enum FaceSourceKind { None, Camera, Video }
+    public enum FaceSourceKind { None, Camera, Video, ImageSequence }
 
     public sealed class FaceTracker : MonoBehaviour
     {
@@ -18,7 +18,13 @@ namespace VTuber.Tracking
         public string Status { get; private set; } = "";
         public float TrackingFps { get; private set; }
         public float ProcessMs { get; private set; }
-        public Texture SourceTexture => SourceKind == FaceSourceKind.Camera ? _webcam : (Texture)_videoTexture;
+        public Texture SourceTexture => SourceKind switch
+        {
+            FaceSourceKind.Camera => _webcam,
+            FaceSourceKind.Video => _videoTexture,
+            FaceSourceKind.ImageSequence => _imageTexture,
+            _ => null,
+        };
         public VideoPlayer Video => _video;
         public bool VideoFinished { get; private set; }
         public bool VideoFollowsGameTime { get; set; }
@@ -29,16 +35,26 @@ namespace VTuber.Tracking
         RenderTexture _videoTexture;
         RenderTexture _analysis;
         long _lastVideoFrame = -1;
+        string[] _images;
+        int _imageIndex;
+        Texture2D _imageTexture;
 
         Thread _worker;
         readonly AutoResetEvent _signal = new AutoResetEvent(false);
         volatile bool _running;
-        volatile bool _busy;
+        volatile bool _readbackInFlight;
+        volatile bool _workerBusy;
+        bool _newFrame;
+        readonly object _pixelLock = new object();
+        byte[] _readyPixels;
+        int _readyWidth, _readyHeight;
+        double _readyTime;
+        bool _readyValid;
+        int _requestWidth, _requestHeight;
+        double _requestTime;
         byte[] _pixels;
         int _pixelWidth, _pixelHeight;
         double _pixelTime;
-        int _pendingWidth, _pendingHeight;
-        double _pendingTime;
         Action<AsyncGPUReadbackRequest> _onReadback;
         FaceObservation _workObservation;
 
@@ -128,6 +144,20 @@ namespace VTuber.Tracking
             vp.Play();
         }
 
+        // Test input: a folder of numbered images, one consumed per frame.
+        public void StartImageSequence(string directory)
+        {
+            StopSource();
+            _images = System.IO.Directory.GetFiles(directory, "*.jpg");
+            Array.Sort(_images, StringComparer.Ordinal);
+            _imageIndex = 0;
+            _imageTexture = new Texture2D(2, 2, TextureFormat.RGB24, false) { name = "ImageSequence" };
+            SourceKind = FaceSourceKind.ImageSequence;
+            SourceName = System.IO.Path.GetFileName(directory);
+            VideoFinished = _images.Length == 0;
+            Status = "";
+        }
+
         public void StopSource()
         {
             if (_webcam != null)
@@ -148,7 +178,15 @@ namespace VTuber.Tracking
                 Destroy(_videoTexture);
                 _videoTexture = null;
             }
+            if (_imageTexture != null)
+            {
+                Destroy(_imageTexture);
+                _imageTexture = null;
+            }
+            _images = null;
             _lastVideoFrame = -1;
+            _newFrame = false;
+            lock (_pixelLock) _readyValid = false;
             SourceKind = FaceSourceKind.None;
             lock (_lock)
             {
@@ -194,16 +232,28 @@ namespace VTuber.Tracking
             if (_video != null && VideoFollowsGameTime && _video.isPlaying)
                 _video.externalReferenceTime += Time.deltaTime;
 
-            if (_busy || !_nativeOk) return;
-            Texture source = null;
+            if (!_nativeOk) return;
             if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.didUpdateThisFrame && _webcam.width > 16)
-                source = _webcam;
-            else if (SourceKind == FaceSourceKind.Video && _video != null && _video.isPrepared && _videoTexture != null && _video.frame != _lastVideoFrame && _video.frame >= 0)
+                _newFrame = true;
+            else if (SourceKind == FaceSourceKind.Video && _video != null && _video.isPrepared && _videoTexture != null && _video.frame >= 0 && _video.frame != _lastVideoFrame)
             {
                 _lastVideoFrame = _video.frame;
-                source = _videoTexture;
+                _newFrame = true;
+            }
+            else if (SourceKind == FaceSourceKind.ImageSequence && _imageIndex < _images.Length)
+                _newFrame = true;
+
+            if (!_newFrame || _readbackInFlight) return;
+            if (!Synchronous && _workerBusy && _readyValid) return;
+
+            Texture source = SourceTexture;
+            if (SourceKind == FaceSourceKind.ImageSequence)
+            {
+                _imageTexture.LoadImage(System.IO.File.ReadAllBytes(_images[_imageIndex++]));
+                VideoFinished = _imageIndex >= _images.Length;
             }
             if (source == null) return;
+            _newFrame = false;
 
             int w = AnalysisWidth;
             int h = Mathf.Max(16, Mathf.RoundToInt(AnalysisWidth * (float)source.height / source.width));
@@ -217,19 +267,18 @@ namespace VTuber.Tracking
             else
                 Graphics.Blit(source, _analysis);
 
-            _busy = true;
-            _pendingWidth = w;
-            _pendingHeight = h;
-            _pendingTime = Time.unscaledTimeAsDouble;
+            _requestWidth = w;
+            _requestHeight = h;
+            _requestTime = Synchronous ? Time.timeAsDouble : Time.unscaledTimeAsDouble;
             if (Synchronous)
             {
                 var request = AsyncGPUReadback.Request(_analysis, 0, TextureFormat.RGBA32);
                 request.WaitForCompletion();
-                if (CopyReadback(request)) Process();
-                _busy = false;
+                if (StoreReadback(request) && TakeReady()) Process();
             }
             else
             {
+                _readbackInFlight = true;
                 _onReadback ??= OnReadback;
                 AsyncGPUReadback.Request(_analysis, 0, TextureFormat.RGBA32, _onReadback);
             }
@@ -237,24 +286,38 @@ namespace VTuber.Tracking
 
         void OnReadback(AsyncGPUReadbackRequest request)
         {
-            if (!_running || !CopyReadback(request))
-            {
-                _busy = false;
-                return;
-            }
-            _signal.Set();
+            _readbackInFlight = false;
+            if (_running && StoreReadback(request)) _signal.Set();
         }
 
-        bool CopyReadback(AsyncGPUReadbackRequest request)
+        bool StoreReadback(AsyncGPUReadbackRequest request)
         {
             if (request.hasError) return false;
             NativeArray<byte> data = request.GetData<byte>();
-            if (_pixels == null || _pixels.Length != data.Length) _pixels = new byte[data.Length];
-            data.CopyTo(_pixels);
-            _pixelWidth = _pendingWidth;
-            _pixelHeight = _pendingHeight;
-            _pixelTime = _pendingTime;
+            lock (_pixelLock)
+            {
+                if (_readyPixels == null || _readyPixels.Length != data.Length) _readyPixels = new byte[data.Length];
+                data.CopyTo(_readyPixels);
+                _readyWidth = _requestWidth;
+                _readyHeight = _requestHeight;
+                _readyTime = _requestTime;
+                _readyValid = true;
+            }
             return true;
+        }
+
+        bool TakeReady()
+        {
+            lock (_pixelLock)
+            {
+                if (!_readyValid) return false;
+                (_pixels, _readyPixels) = (_readyPixels, _pixels);
+                _pixelWidth = _readyWidth;
+                _pixelHeight = _readyHeight;
+                _pixelTime = _readyTime;
+                _readyValid = false;
+                return true;
+            }
         }
 
         void WorkerLoop()
@@ -262,10 +325,12 @@ namespace VTuber.Tracking
             while (_running)
             {
                 _signal.WaitOne();
-                if (!_running) break;
-                if (!_busy || _pixels == null) continue;
-                Process();
-                _busy = false;
+                while (_running && TakeReady())
+                {
+                    _workerBusy = true;
+                    Process();
+                    _workerBusy = false;
+                }
             }
         }
 

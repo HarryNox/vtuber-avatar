@@ -60,8 +60,17 @@ namespace VTuber.App
             int swapCount = (int)ArgF("-vtSwapCount", 0f);
             string video = Arg("-vtVideo");
             string audio = Arg("-vtAudio");
-            if (video != null) _app.Tracker.StartVideo(video, loop: soakMinutes > 0f);
+            string frames = Arg("-vtFrames");
+            if (frames != null) _app.Tracker.StartImageSequence(frames);
+            else if (video != null) _app.Tracker.StartVideo(video, loop: soakMinutes > 0f);
             if (audio != null) _app.LipSync.StartFile(audio, loop: soakMinutes > 0f);
+
+            if (Arg("-vtUiShots") == "1")
+            {
+                yield return UiShots();
+                Finish();
+                yield break;
+            }
 
             if (swapCount > 0)
             {
@@ -90,12 +99,28 @@ namespace VTuber.App
                 WriteRow(frame);
                 if (captureEvery > 0 && frame % captureEvery == 0) Capture(frame);
                 frame++;
-                bool videoDone = video == null || _app.Tracker.VideoFinished;
+                bool videoDone = (video == null && frames == null) || _app.Tracker.VideoFinished;
                 bool audioDone = audio == null || _app.LipSync.FileFinished;
                 if (videoDone && audioDone && frame > 30) break;
             }
             Log($"frames={frame} duration={Time.time - start:0.00}s");
             Finish();
+        }
+
+        IEnumerator UiShots()
+        {
+            var ui = GetComponent<SettingsUI>();
+            for (int f = 0; f < 90; f++) yield return null;
+            for (int tab = 0; tab < SettingsUI.TabCount; tab++)
+            {
+                ui.Tab = tab;
+                for (int f = 0; f < 5; f++) yield return null;
+                yield return new WaitForEndOfFrame();
+                var shot = ScreenCapture.CaptureScreenshotAsTexture();
+                File.WriteAllBytes(Path.Combine(_out, $"ui_tab{tab}.png"), shot.EncodeToPNG());
+                Log($"ui shot tab={tab} size={shot.width}x{shot.height}");
+                Destroy(shot);
+            }
         }
 
         IEnumerator SwapTest(string a, string b, int count)
