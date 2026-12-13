@@ -165,3 +165,13 @@ int VT_OpenFileDialog(const char *title, const char *extensions, char *outPath, 
     if ([NSThread isMainThread]) run(); else dispatch_sync(dispatch_get_main_queue(), run);
     return length;
 }
+
+static id<NSObject> gActivity;
+
+// Keeps macOS from throttling the app (App Nap) while its window is hidden behind OBS.
+void VT_BeginLatencyCriticalActivity(void)
+{
+    if (gActivity != nil) return;
+    gActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+                                                               reason:@"Streaming avatar output"];
+}

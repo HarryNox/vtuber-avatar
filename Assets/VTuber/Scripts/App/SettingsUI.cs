@@ -73,7 +73,7 @@ namespace VTuber.App
             foreach (var st in new[] { skin.label, skin.button, skin.toggle, skin.box, skin.window, skin.textField })
                 st.fontSize = 13;
             skin.button.padding = new RectOffset(8, 8, 5, 5);
-            _box = new GUIStyle(skin.box) { normal = { background = MakeTex(new Color(0.09f, 0.10f, 0.13f, 0.94f)) }, padding = new RectOffset(12, 12, 10, 12) };
+            _box = new GUIStyle(skin.box) { normal = { background = MakeTex(new Color(0.09f, 0.10f, 0.13f, 0.97f)) }, padding = new RectOffset(12, 12, 10, 12) };
             _header = new GUIStyle(skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, normal = { textColor = new Color(0.62f, 0.85f, 1f) } };
             _small = new GUIStyle(skin.label) { fontSize = 11, wordWrap = true, normal = { textColor = new Color(0.78f, 0.80f, 0.85f) } };
             _value = new GUIStyle(skin.label) { alignment = TextAnchor.MiddleRight, normal = { textColor = new Color(0.85f, 0.9f, 1f) } };
@@ -81,35 +81,20 @@ namespace VTuber.App
             if (_app.PreviewShader != null) _preview = new Material(_app.PreviewShader) { hideFlags = HideFlags.DontSave };
         }
 
-        // Recent macOS keeps Hiragino under Japanese file names that Unity's family-name lookup misses, so load it by path.
-        static readonly string[] JapaneseFontFiles =
-        {
-            "ヒラギノ角ゴシック W3", "HiraginoSans-W3", "Hiragino Sans W3", "ヒラギノ角ゴ ProN W3", "Hiragino Kaku Gothic ProN",
-            "ヒラギノ丸ゴ ProN W4", "Hiragino Maru Gothic ProN", "Osaka", "Arial Unicode",
-        };
-
         public static string FontSource { get; private set; } = "";
 
+        // The player has no default IMGUI font, so a Japanese font ships with the app (Noto Sans JP, SIL OFL).
         static Font LoadJapaneseFont()
         {
-            string[] paths = Font.GetPathsToOSFonts();
-            foreach (var wanted in JapaneseFontFiles)
+            var font = Resources.Load<Font>("Fonts/NotoSansJP-Regular");
+            if (CanDraw(font))
             {
-                foreach (var path in paths)
-                {
-                    string file = System.IO.Path.GetFileNameWithoutExtension(path).Normalize(System.Text.NormalizationForm.FormC);
-                    if (!file.StartsWith(wanted.Normalize(System.Text.NormalizationForm.FormC), StringComparison.OrdinalIgnoreCase)) continue;
-                    var font = new Font(path);
-                    if (CanDraw(font))
-                    {
-                        FontSource = path;
-                        return font;
-                    }
-                    Destroy(font);
-                }
+                FontSource = "Noto Sans JP (bundled)";
+                return font;
             }
-            FontSource = "OS fallback";
-            return Font.CreateDynamicFontFromOSFont(new[] { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue" }, 14);
+            font = Font.CreateDynamicFontFromOSFont(new[] { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue" }, 14);
+            FontSource = CanDraw(font) ? "OS font" : "no usable font";
+            return font;
         }
 
         static bool CanDraw(Font font)
@@ -124,8 +109,8 @@ namespace VTuber.App
 
         static Texture2D MakeTex(Color c)
         {
-            var t = new Texture2D(1, 1) { hideFlags = HideFlags.DontSave };
-            t.SetPixel(0, 0, c);
+            var t = new Texture2D(1, 1, TextureFormat.RGBA32, false, true) { hideFlags = HideFlags.DontSave };
+            t.SetPixel(0, 0, QualitySettings.activeColorSpace == ColorSpace.Linear ? c.linear : c);
             t.Apply();
             return t;
         }
@@ -199,9 +184,15 @@ namespace VTuber.App
             var rt = _app.Output.Output;
             if (rt == null || Event.current.type != EventType.Repaint) return;
             float aspect = (float)rt.width / rt.height;
-            float w = _screenW, h = _screenW / aspect;
+            float areaW = _screenW;
+            if (_panelOpen)
+            {
+                float panel = (Mathf.Min(420f, _screenW / Scale - 20f) + 20f) * Scale;
+                if (_screenW - panel > _screenW * 0.4f) areaW = _screenW - panel;
+            }
+            float w = areaW, h = areaW / aspect;
             if (h > _screenH) { h = _screenH; w = h * aspect; }
-            var r = new Rect((_screenW - w) * 0.5f, (_screenH - h) * 0.5f, w, h);
+            var r = new Rect((areaW - w) * 0.5f, (_screenH - h) * 0.5f, w, h);
             GUI.DrawTexture(new Rect(0, 0, _screenW, _screenH), _white, ScaleMode.StretchToFill, false, 0, new Color(0.05f, 0.05f, 0.06f), 0, 0);
             if (_app.Output.Transparent && _preview != null)
             {
@@ -260,7 +251,10 @@ namespace VTuber.App
             var s = _app.Settings;
             var a = _app.Avatar;
             Section("モデル");
-            GUILayout.Label(a.Loading ? "読み込み中…" : a.HasAvatar ? a.Title : "（未読み込み）");
+            GUILayout.Label(a.WaitingForFileAccess ? "ファイルを読む許可を待っています…" : a.Loading ? "読み込み中…" : a.HasAvatar ? a.Title : "（未読み込み）");
+            if (!a.Loading && !string.IsNullOrEmpty(a.Error)) GUILayout.Label(a.Error, _small);
+            if (a.FileAccessDenied && GUILayout.Button("「ファイルとフォルダ」の設定を開く"))
+                Application.OpenURL("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders");
             if (!string.IsNullOrEmpty(a.LoadedPath)) GUILayout.Label(a.LoadedPath, _small);
             if (GUILayout.Button("VRMを開く… (⌘O)", GUILayout.Height(32))) _app.PickAvatar();
             Note("VRM 0.x / 1.0 のどちらも読み込めます。選んだモデルは次回起動時にも自動で読み込みます。");
