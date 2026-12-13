@@ -165,9 +165,16 @@ namespace VTuber.App
 
             if (!string.IsNullOrEmpty(_app.Notice))
             {
-                var size = _notice.CalcSize(new GUIContent(_app.Notice));
-                float w = Mathf.Min(size.x + 20, sw * 0.6f);
-                GUI.Label(new Rect((sw - w) * 0.5f, sh - 70, w, 44), _app.Notice, _notice);
+                float areaW = sw;
+                if (_panelOpen)
+                {
+                    float panel = Mathf.Min(420f, sw - 20f) + 20f;
+                    if (sw - panel > sw * 0.4f) areaW = sw - panel;
+                }
+                var content = new GUIContent(_app.Notice);
+                float w = Mathf.Min(_notice.CalcSize(content).x + 20f, areaW - 20f);
+                float h = Mathf.Max(44f, _notice.CalcHeight(content, w));
+                GUI.Label(new Rect((areaW - w) * 0.5f, 64f, w, h), content, _notice);
             }
             GUI.matrix = saved;
         }
@@ -383,7 +390,7 @@ namespace VTuber.App
             Section("背景");
             int bg = GUILayout.SelectionGrid((int)s.background, new[] { "透過", "グリーン", "ブルー", "マゼンタ" }, 4);
             if (bg != (int)s.background) s.background = (BackgroundMode)bg;
-            Note("OBS の「Syphon Client」なら透過のまま取り込めます。ウィンドウキャプチャを使う場合はグリーンにして、OBS 側でクロマキーをかけてください。");
+            Note("OBS の「Syphon Client」なら透過のまま取り込めます。ウィンドウキャプチャで取り込むときはグリーンにして、OBS でクロマキーをかけます");
             s.syphonEnabled = GUILayout.Toggle(s.syphonEnabled, " Syphon で OBS に送る（名前: VTuber Avatar）");
 
             Section("出力サイズと画質");

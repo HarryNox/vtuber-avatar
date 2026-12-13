@@ -127,7 +127,7 @@ namespace VTuber.App
             while (true)
             {
                 yield return new WaitForSecondsRealtime(5f);
-                Log($"heartbeat frame={Time.frameCount} realtime={Time.realtimeSinceStartup:0.0}s");
+                Log($"heartbeat frame={Time.frameCount} realtime={Time.realtimeSinceStartup:0.0}s tracker {_app.Tracker.DebugState} fps={_app.Tracker.TrackingFps:0.0}");
             }
         }
 

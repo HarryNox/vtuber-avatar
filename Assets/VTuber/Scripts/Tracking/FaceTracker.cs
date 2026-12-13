@@ -329,6 +329,8 @@ namespace VTuber.Tracking
             }
         }
 
+        public string DebugState => $"results={_sequence} inFlight={_readbackInFlight} workerBusy={_workerBusy} ready={_readyValid} image={_imageIndex}";
+
         void WorkerLoop()
         {
             while (_running)

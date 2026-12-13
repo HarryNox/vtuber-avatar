@@ -37,8 +37,17 @@ namespace VTuber.App
 
         void Awake()
         {
+            // The player starts in the folder that holds the app. If that is inside Documents/Desktop/Downloads, Apple Vision's
+            // model loader (which reads the working directory) waits on the folder privacy prompt and tracking never starts.
+            try
+            {
+                System.IO.Directory.CreateDirectory(Application.persistentDataPath);
+                System.IO.Directory.SetCurrentDirectory(Application.persistentDataPath);
+            }
+            catch (Exception e) { Debug.LogWarning("Could not change the working directory: " + e.Message); }
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
-            try { NativeFace.VT_BeginLatencyCriticalActivity(); }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-vtNoActivity") < 0)
+                try { NativeFace.VT_BeginLatencyCriticalActivity(); }
             catch (Exception e) { Debug.LogWarning("App Nap could not be disabled: " + e.Message); }
             var args = Environment.GetCommandLineArgs();
             int settingsArg = Array.IndexOf(args, "-vtSettings");
