@@ -57,7 +57,8 @@ namespace VTuber.App
 
         public float breathing = 1f;
         public float idleMotion = 1f;
-        public float armAngle = 72f;
+        public float armAngle = 84f;
+        public float elbowBend = 28f;
 
         public int outputWidth = 1920;
         public int outputHeight = 1080;
@@ -67,8 +68,8 @@ namespace VTuber.App
         public int targetFps = 60;
 
         public float viewFov = 22f;
-        public float viewDistance = 2.0f;
-        public float viewHeight = -0.1f;
+        public float viewDistance = 1.8f;
+        public float viewHeight = -0.03f;
         public float viewOffsetX = 0f;
         public float avatarYaw = 0f;
 

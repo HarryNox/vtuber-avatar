@@ -37,6 +37,7 @@ namespace VTuber.App
 
         void Awake()
         {
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
             var args = Environment.GetCommandLineArgs();
             int settingsArg = Array.IndexOf(args, "-vtSettings");
             if (settingsArg >= 0 && settingsArg + 1 < args.Length) SettingsPath = args[settingsArg + 1];

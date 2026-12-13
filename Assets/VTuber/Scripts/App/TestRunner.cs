@@ -47,6 +47,7 @@ namespace VTuber.App
             _app.Tracker.VideoFollowsGameTime = !realtime;
             _app.Tracker.Synchronous = !realtime;
 
+            VTuber.Avatar.AvatarHost.FitSleeveColliders = Arg("-vtFitColliders", "1") == "1";
             Log($"test start realtime={realtime} out={_out}");
             string vrm = Arg("-vtVrm");
             if (vrm != null)
@@ -54,6 +55,7 @@ namespace VTuber.App
                 var load = _app.LoadAvatar(vrm);
                 while (!load.IsCompleted) yield return null;
                 Log($"vrm loaded={load.Result} title={_app.Avatar.Title} error={_app.Avatar.Error}");
+                Log($"spring joints={_app.Avatar.SpringJointCount} fitted colliders={_app.Avatar.AddedColliders}");
             }
 
             float soakMinutes = ArgF("-vtSoakMinutes", 0f);
@@ -64,6 +66,13 @@ namespace VTuber.App
             if (frames != null) _app.Tracker.StartImageSequence(frames);
             else if (video != null) _app.Tracker.StartVideo(video, loop: soakMinutes > 0f);
             if (audio != null) _app.LipSync.StartFile(audio, loop: soakMinutes > 0f);
+
+            if (Arg("-vtUiShots") == "1")
+            {
+                yield return UiShots();
+                Finish();
+                yield break;
+            }
 
             if (swapCount > 0)
             {
@@ -98,6 +107,29 @@ namespace VTuber.App
             }
             Log($"frames={frame} duration={Time.time - start:0.00}s");
             Finish();
+        }
+
+        // Captures the real window, settings UI included, for each settings tab. Needs a non-batchmode run.
+        IEnumerator UiShots()
+        {
+            var ui = GetComponent<SettingsUI>();
+            for (int f = 0; f < 150; f++) yield return null;
+            Log("ui font: " + SettingsUI.FontSource);
+            for (int tab = 0; tab < SettingsUI.TabCount; tab++)
+            {
+                ui.Tab = tab;
+                for (int f = 0; f < 12; f++) yield return null;
+                yield return new WaitForEndOfFrame();
+                var tex = ScreenCapture.CaptureScreenshotAsTexture();
+                if (tex == null)
+                {
+                    Log($"ui shot tab={tab} failed");
+                    continue;
+                }
+                File.WriteAllBytes(Path.Combine(_out, $"ui_tab{tab}.png"), tex.EncodeToPNG());
+                Log($"ui shot tab={tab} size={tex.width}x{tex.height}");
+                Destroy(tex);
+            }
         }
 
         // Receives our own Syphon output through a Syphon client, as OBS would, and saves it.
@@ -179,7 +211,7 @@ namespace VTuber.App
             _log.WriteLine("frame,time,found,confidence,obs_yaw,obs_pitch,obs_roll,obs_eyeL,obs_eyeR,obs_mouth,obs_mouthW,obs_brow,obs_gazeX," +
                            "tracking,head_yaw,head_pitch,head_roll,lean_roll,blinkL,blinkR,brow,look_yaw,look_pitch," +
                            "aa,ih,ou,ee,oh,audio_level,p_a,p_i,p_u,p_e,p_o," +
-                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps");
+                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside");
         }
 
         void WriteRow(int frame)
@@ -201,7 +233,8 @@ namespace VTuber.App
                 .Append(av.ActualWeight(ExpressionKey.BlinkLeft)).Append(av.ActualWeight(ExpressionKey.BlinkRight))
                 .Append(av.ActualWeight(ExpressionKey.Aa)).Append(av.ActualWeight(ExpressionKey.Ih)).Append(av.ActualWeight(ExpressionKey.Ou))
                 .Append(av.ActualWeight(ExpressionKey.Ee)).Append(av.ActualWeight(ExpressionKey.Oh))
-                .Append(_app.Tracker.TrackingFps).Append(_app.Tracker.ProcessMs).Append(_app.RenderFps);
+                .Append(_app.Tracker.TrackingFps).Append(_app.Tracker.ProcessMs).Append(_app.RenderFps)
+                .Append(av.SpringDeviation).Append(av.SpringJointsInsideSleeves);
             _line.Length--;
             _log.WriteLine(_line.ToString());
         }

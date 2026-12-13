@@ -18,6 +18,14 @@ namespace VTuber.App
         AppMain _app;
         bool _panelOpen = true;
         int _tab;
+
+        public int Tab
+        {
+            get => _tab;
+            set => _tab = Mathf.Clamp(value, 0, Tabs.Length - 1);
+        }
+
+        public static int TabCount => Tabs.Length;
         Vector2 _scroll;
         Font _font;
         GUIStyle _box, _header, _small, _notice, _value;
@@ -59,7 +67,7 @@ namespace VTuber.App
         void EnsureStyles()
         {
             if (_box != null) return;
-            _font = Font.CreateDynamicFontFromOSFont(new[] { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Hiragino Maru Gothic ProN", "Helvetica Neue" }, 14);
+            _font = LoadJapaneseFont();
             var skin = GUI.skin;
             skin.font = _font;
             foreach (var st in new[] { skin.label, skin.button, skin.toggle, skin.box, skin.window, skin.textField })
@@ -71,6 +79,47 @@ namespace VTuber.App
             _value = new GUIStyle(skin.label) { alignment = TextAnchor.MiddleRight, normal = { textColor = new Color(0.85f, 0.9f, 1f) } };
             _notice = new GUIStyle(skin.box) { fontSize = 15, wordWrap = true, alignment = TextAnchor.MiddleCenter, normal = { background = MakeTex(new Color(0.08f, 0.32f, 0.55f, 0.92f)), textColor = Color.white }, padding = new RectOffset(14, 14, 8, 8) };
             if (_app.PreviewShader != null) _preview = new Material(_app.PreviewShader) { hideFlags = HideFlags.DontSave };
+        }
+
+        // Recent macOS keeps Hiragino under Japanese file names that Unity's family-name lookup misses, so load it by path.
+        static readonly string[] JapaneseFontFiles =
+        {
+            "ヒラギノ角ゴシック W3", "HiraginoSans-W3", "Hiragino Sans W3", "ヒラギノ角ゴ ProN W3", "Hiragino Kaku Gothic ProN",
+            "ヒラギノ丸ゴ ProN W4", "Hiragino Maru Gothic ProN", "Osaka", "Arial Unicode",
+        };
+
+        public static string FontSource { get; private set; } = "";
+
+        static Font LoadJapaneseFont()
+        {
+            string[] paths = Font.GetPathsToOSFonts();
+            foreach (var wanted in JapaneseFontFiles)
+            {
+                foreach (var path in paths)
+                {
+                    string file = System.IO.Path.GetFileNameWithoutExtension(path).Normalize(System.Text.NormalizationForm.FormC);
+                    if (!file.StartsWith(wanted.Normalize(System.Text.NormalizationForm.FormC), StringComparison.OrdinalIgnoreCase)) continue;
+                    var font = new Font(path);
+                    if (CanDraw(font))
+                    {
+                        FontSource = path;
+                        return font;
+                    }
+                    Destroy(font);
+                }
+            }
+            FontSource = "OS fallback";
+            return Font.CreateDynamicFontFromOSFont(new[] { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue" }, 14);
+        }
+
+        static bool CanDraw(Font font)
+        {
+            if (font == null) return false;
+            const string sample = "設定あア";
+            font.RequestCharactersInTexture(sample, 14);
+            foreach (char c in sample)
+                if (!font.GetCharacterInfo(c, out _, 14)) return false;
+            return true;
         }
 
         static Texture2D MakeTex(Color c)
@@ -222,7 +271,8 @@ namespace VTuber.App
 
             Section("姿勢");
             s.avatarYaw = Slider("体の向き", s.avatarYaw, -45f, 45f, "0°", "°");
-            s.armAngle = Slider("腕の下げ具合", s.armAngle, 55f, 85f, "0", "°");
+            s.armAngle = Slider("腕の下げ具合", s.armAngle, 55f, 88f, "0", "°");
+            s.elbowBend = Slider("肘の曲げ具合", s.elbowBend, 0f, 60f, "0", "°");
             s.breathing = Slider("呼吸の大きさ", s.breathing, 0f, 2f);
             s.idleMotion = Slider("自然な揺れ", s.idleMotion, 0f, 2f);
             s.bodyFollow = Slider("体が頭についてくる量", s.bodyFollow, 0f, 0.8f);
@@ -358,9 +408,17 @@ namespace VTuber.App
 
             Section("カメラ（映り方）");
             s.viewFov = Slider("画角", s.viewFov, 10f, 50f, "0", "°");
-            s.viewDistance = Slider("距離", s.viewDistance, 0.6f, 4f, "0.00", " m");
-            s.viewHeight = Slider("高さ", s.viewHeight, -0.8f, 0.4f, "0.00", " m");
+            s.viewDistance = Slider("ズーム（距離）", s.viewDistance, 0.6f, 4f, "0.00", " m");
+            s.viewHeight = Slider("上下の位置", s.viewHeight, -0.8f, 0.4f, "0.00", " m");
             s.viewOffsetX = Slider("左右の位置", s.viewOffsetX, -1f, 1f, "0.00", " m");
+            if (GUILayout.Button("映り方を初期値（胸から上）に戻す"))
+            {
+                var d = new AppSettings();
+                s.viewFov = d.viewFov;
+                s.viewDistance = d.viewDistance;
+                s.viewHeight = d.viewHeight;
+                s.viewOffsetX = d.viewOffsetX;
+            }
 
             Section("ライト");
             s.lightIntensity = Slider("明るさ", s.lightIntensity, 0.2f, 2f);

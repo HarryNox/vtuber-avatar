@@ -7,6 +7,7 @@ APP="${APP:-Build/VTuberAvatar.app}"
 BIN="$APP/Contents/MacOS/$(/usr/bin/plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
 name="$1"; out="$2"; shift 2
 rm -rf "$out"; mkdir -p "$out"
+[ -n "${VT_SETTINGS:-}" ] && cp "$VT_SETTINGS" "$out/settings.json"
 "$BIN" -batchmode -vtTest -vtOut "$out" -vtSettings "$out/settings.json" -logFile "$out/player.log" "$@"
 code=$?
 echo "[$name] exit=$code"
