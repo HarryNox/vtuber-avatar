@@ -3,6 +3,7 @@
     "rootNamespace": "VTuber",
     "references": [
         "VRM10",
+        "FastSpringBone10",
         "UniGLTF",
         "UniGLTF.Utils",
         "UniHumanoid",

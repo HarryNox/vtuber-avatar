@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using UniGLTF;
 using UnityEngine;
 using UniVRM10;
+using UniVRM10.FastSpringBones;
 using VTuber.App;
 
 namespace VTuber.Avatar
@@ -101,6 +102,9 @@ namespace VTuber.Avatar
             _browUp.Clear();
             _browDown.Clear();
             _fingers.Clear();
+            _springJoints.Clear();
+            _springRest.Clear();
+            _sleeves = null;
             _availableExpressions.Clear();
             Destroy(go);
             Resources.UnloadUnusedAssets();
@@ -169,9 +173,51 @@ namespace VTuber.Avatar
             _separateBlink = _availableExpressions.Contains(ExpressionKey.BlinkLeft) && _availableExpressions.Contains(ExpressionKey.BlinkRight);
 
             FindBrowShapes(go);
+            SetupSprings(instance);
             Array.Clear(_emotionWeights, 0, _emotionWeights.Length);
             _loadedTime = Time.time;
         }
+
+        public static bool FitSleeveColliders = true;
+        readonly List<Transform> _springJoints = new List<Transform>();
+        readonly List<Quaternion> _springRest = new List<Quaternion>();
+        List<SpringColliderFitter.Capsule> _sleeves;
+
+        public int AddedColliders { get; private set; }
+
+        void SetupSprings(Vrm10Instance instance)
+        {
+            FastSpringBoneService.Instance.UpdateType = FastSpringBoneService.UpdateTypes.Manual;
+            _sleeves = SpringColliderFitter.Measure(instance);
+            AddedColliders = FitSleeveColliders ? SpringColliderFitter.Apply(instance, _sleeves) : 0;
+            if (AddedColliders > 0) instance.Runtime.SpringBone.ReconstructSpringBone();
+            foreach (var spring in instance.SpringBone.Springs)
+            {
+                if (spring.ColliderGroups.Count == 0) continue;
+                foreach (var joint in spring.Joints)
+                {
+                    if (joint == null) continue;
+                    _springJoints.Add(joint.transform);
+                    _springRest.Add(joint.transform.localRotation);
+                }
+            }
+        }
+
+        // Mean rotation of the collided spring joints (hair etc.) away from their rest pose, in degrees.
+        public float SpringDeviation
+        {
+            get
+            {
+                if (_springJoints.Count == 0) return 0f;
+                float sum = 0f;
+                for (int i = 0; i < _springJoints.Count; i++)
+                    sum += Quaternion.Angle(_springJoints[i].localRotation, _springRest[i]);
+                return sum / _springJoints.Count;
+            }
+        }
+
+        public int SpringJointsInsideSleeves => _sleeves == null ? 0 : SpringColliderFitter.CountInside(_springJoints, _sleeves);
+        public int SpringJointCount => _springJoints.Count;
 
         void FindBrowShapes(GameObject root)
         {
@@ -246,8 +292,8 @@ namespace VTuber.Avatar
             float forward = 9f + breath * 0.6f;
             if (_leftUpperArm != null) _leftUpperArm.localRotation = Quaternion.AngleAxis(arm, Vector3.forward) * Quaternion.AngleAxis(forward, Vector3.up);
             if (_rightUpperArm != null) _rightUpperArm.localRotation = Quaternion.AngleAxis(-arm, Vector3.forward) * Quaternion.AngleAxis(-forward, Vector3.up);
-            if (_leftLowerArm != null) _leftLowerArm.localRotation = Quaternion.AngleAxis(14f, Vector3.up);
-            if (_rightLowerArm != null) _rightLowerArm.localRotation = Quaternion.AngleAxis(-14f, Vector3.up);
+            if (_leftLowerArm != null) _leftLowerArm.localRotation = Quaternion.AngleAxis(s.elbowBend, Vector3.up);
+            if (_rightLowerArm != null) _rightLowerArm.localRotation = Quaternion.AngleAxis(-s.elbowBend, Vector3.up);
             if (_leftHand != null) _leftHand.localRotation = Quaternion.AngleAxis(6f, Vector3.forward) * Quaternion.AngleAxis(-8f, Vector3.right);
             if (_rightHand != null) _rightHand.localRotation = Quaternion.AngleAxis(-6f, Vector3.forward) * Quaternion.AngleAxis(-8f, Vector3.right);
             foreach (var (bone, side, segment, thumb) in _fingers)
@@ -296,6 +342,7 @@ namespace VTuber.Avatar
 
             runtime.LookAt.SetYawPitchManually(pose.LookYaw, pose.LookPitch);
             runtime.Process();
+            FastSpringBoneService.Instance.ManualUpdate(Mathf.Clamp(dt, 0f, 0.1f));
 
             foreach (var (r, index, scale) in _browUp) r.SetBlendShapeWeight(index, browUp * scale * 100f);
             foreach (var (r, index, scale) in _browDown) r.SetBlendShapeWeight(index, browDown * scale * 100f);
