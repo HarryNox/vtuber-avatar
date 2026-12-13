@@ -18,14 +18,6 @@ namespace VTuber.App
         AppMain _app;
         bool _panelOpen = true;
         int _tab;
-
-        public int Tab
-        {
-            get => _tab;
-            set => _tab = Mathf.Clamp(value, 0, Tabs.Length - 1);
-        }
-
-        public static int TabCount => Tabs.Length;
         Vector2 _scroll;
         Font _font;
         GUIStyle _box, _header, _small, _notice, _value;
@@ -35,6 +27,8 @@ namespace VTuber.App
         string[] _cameraNames = Array.Empty<string>();
         string[] _micNames = Array.Empty<string>();
         float _deviceRefresh;
+
+        float _screenW, _screenH;
 
         float Scale => Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / 144f);
 
@@ -90,12 +84,14 @@ namespace VTuber.App
         void OnGUI()
         {
             EnsureStyles();
+            _screenW = Screen.width;
+            _screenH = Screen.height;
             DrawPreview();
 
             float scale = Scale;
             var saved = GUI.matrix;
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
-            float sw = Screen.width / scale, sh = Screen.height / scale;
+            float sw = _screenW / scale, sh = _screenH / scale;
 
             DrawStatus(sw, sh);
             if (_app.Settings.showCameraPreview) DrawCameraPreview(sw, sh);
@@ -154,10 +150,10 @@ namespace VTuber.App
             var rt = _app.Output.Output;
             if (rt == null || Event.current.type != EventType.Repaint) return;
             float aspect = (float)rt.width / rt.height;
-            float w = Screen.width, h = Screen.width / aspect;
-            if (h > Screen.height) { h = Screen.height; w = h * aspect; }
-            var r = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
-            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), _white, ScaleMode.StretchToFill, false, 0, new Color(0.05f, 0.05f, 0.06f), 0, 0);
+            float w = _screenW, h = _screenW / aspect;
+            if (h > _screenH) { h = _screenH; w = h * aspect; }
+            var r = new Rect((_screenW - w) * 0.5f, (_screenH - h) * 0.5f, w, h);
+            GUI.DrawTexture(new Rect(0, 0, _screenW, _screenH), _white, ScaleMode.StretchToFill, false, 0, new Color(0.05f, 0.05f, 0.06f), 0, 0);
             if (_app.Output.Transparent && _preview != null)
             {
                 _preview.SetFloat("_CheckerSize", 16f * rt.width / Mathf.Max(1f, w));

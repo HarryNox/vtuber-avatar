@@ -107,6 +107,11 @@ namespace VTuber.Editor
 
         static void CreateScene()
         {
+            if (File.Exists(ScenePath))
+            {
+                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
+                return;
+            }
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var app = new GameObject("App").AddComponent<AppMain>();
             var so = new SerializedObject(app);

@@ -65,13 +65,6 @@ namespace VTuber.App
             else if (video != null) _app.Tracker.StartVideo(video, loop: soakMinutes > 0f);
             if (audio != null) _app.LipSync.StartFile(audio, loop: soakMinutes > 0f);
 
-            if (Arg("-vtUiShots") == "1")
-            {
-                yield return UiShots();
-                Finish();
-                yield break;
-            }
-
             if (swapCount > 0)
             {
                 yield return SwapTest(vrm, Arg("-vtVrm2", vrm), swapCount);
@@ -107,20 +100,37 @@ namespace VTuber.App
             Finish();
         }
 
-        IEnumerator UiShots()
+        // Receives our own Syphon output through a Syphon client, as OBS would, and saves it.
+        IEnumerator SyphonCheck()
         {
-            var ui = GetComponent<SettingsUI>();
-            for (int f = 0; f < 90; f++) yield return null;
-            for (int tab = 0; tab < SettingsUI.TabCount; tab++)
+            yield return new WaitForSecondsRealtime(20f);
+            string found = null;
+            foreach (var name in Klak.Syphon.SyphonServerDirectory.ServerNames)
             {
-                ui.Tab = tab;
-                for (int f = 0; f < 5; f++) yield return null;
-                yield return new WaitForEndOfFrame();
-                var shot = ScreenCapture.CaptureScreenshotAsTexture();
-                File.WriteAllBytes(Path.Combine(_out, $"ui_tab{tab}.png"), shot.EncodeToPNG());
-                Log($"ui shot tab={tab} size={shot.width}x{shot.height}");
-                Destroy(shot);
+                Log("syphon server: " + name);
+                if (name.EndsWith(_app.Output.SyphonName)) found = name;
             }
+            if (found == null)
+            {
+                Log("syphon check: server not found");
+                yield break;
+            }
+            var client = gameObject.AddComponent<Klak.Syphon.SyphonClient>();
+            client.ServerName = found.Contains("/") ? found.Substring(found.IndexOf('/') + 1) : found;
+            for (int i = 0; i < 300 && client.Texture == null; i++) yield return null;
+            for (int i = 0; i < 10; i++) yield return null;
+            if (client.Texture == null)
+            {
+                Log("syphon check: no texture received");
+                yield break;
+            }
+            var tex = client.Texture;
+            var rt = RenderTexture.GetTemporary(tex.width, tex.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            Graphics.Blit(tex, rt);
+            SavePng(rt, Path.Combine(_out, "syphon_received.png"));
+            RenderTexture.ReleaseTemporary(rt);
+            Log($"syphon check: received {tex.width}x{tex.height} from '{found}'");
+            Destroy(client);
         }
 
         IEnumerator SwapTest(string a, string b, int count)
@@ -142,6 +152,7 @@ namespace VTuber.App
         IEnumerator Soak(float minutes)
         {
             OpenPerf();
+            if (_app.Settings.syphonEnabled) StartCoroutine(SyphonCheck());
             float start = Time.realtimeSinceStartup;
             float next = 0f;
             int captures = 0;

@@ -30,6 +30,7 @@ namespace VTuber.App
 
         int _observationSequence = -1;
         float _saveTimer = -1f;
+        float _stableTracking;
         float _noticeTimer;
         float _fpsTimer;
         int _fpsFrames;
@@ -97,14 +98,16 @@ namespace VTuber.App
             if (!string.IsNullOrEmpty(path)) _ = LoadAvatar(path);
         }
 
-        public void Calibrate()
+        public void Calibrate() => Calibrate(false);
+
+        void Calibrate(bool automatic)
         {
             if (!Solver.Tracking)
             {
                 ShowNotice("顔が見つかりません。カメラに正面を向けてからもう一度お試しください", 4f);
                 return;
             }
-            ShowNotice("キャリブレーション中… 正面を向いて自然な表情でいてください", 1.5f);
+            if (!automatic) ShowNotice("キャリブレーション中… 正面を向いて自然な表情でいてください", 1.5f);
             Solver.StartCalibration(c =>
             {
                 if (c == null)
@@ -114,7 +117,7 @@ namespace VTuber.App
                 }
                 Settings.calibration = c;
                 MarkDirty();
-                ShowNotice("キャリブレーションしました");
+                ShowNotice(automatic ? "正面を自動で登録しました（カメラの位置を変えたら C キーで登録し直せます）" : "キャリブレーションしました", automatic ? 5f : 3f);
             });
         }
 
@@ -158,6 +161,20 @@ namespace VTuber.App
             pose.Ee = LipSync.Ee;
             pose.Oh = LipSync.Oh;
             Pose = pose;
+
+            if (!Settings.calibration.valid && Solver.Tracking && !Solver.Calibrating)
+            {
+                _stableTracking += dt;
+                if (_stableTracking > 2f)
+                {
+                    _stableTracking = float.MinValue;
+                    Calibrate(true);
+                }
+            }
+            else if (!Solver.Tracking && _stableTracking > 0f)
+            {
+                _stableTracking = 0f;
+            }
 
             if (!TestMode) HandleHotkeys();
         }
