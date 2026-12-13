@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Threading;
 using Unity.Collections;
 using UnityEngine;
@@ -69,16 +70,36 @@ namespace VTuber.Tracking
         int _fpsCount;
         float _fpsTimer;
         bool _nativeOk = true;
+        bool _videoReleasedForQuit;
 
         void OnEnable()
         {
             _running = true;
             _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "FaceTracker" };
             _worker.Start();
+            Application.wantsToQuit += ReleaseVideoBeforeQuit;
+        }
+
+        // A VideoPlayer still alive when the engine shuts down can hang the quit forever, so release it a few frames earlier.
+        bool ReleaseVideoBeforeQuit()
+        {
+            if (_video == null || _videoReleasedForQuit) return true;
+            _videoReleasedForQuit = true;
+            StopSource();
+            StartCoroutine(QuitAfterVideoReleased());
+            return false;
+        }
+
+        IEnumerator QuitAfterVideoReleased()
+        {
+            yield return null;
+            yield return null;
+            Application.Quit();
         }
 
         void OnDisable()
         {
+            Application.wantsToQuit -= ReleaseVideoBeforeQuit;
             _running = false;
             _signal.Set();
             _worker?.Join(500);
@@ -171,6 +192,7 @@ namespace VTuber.Tracking
             if (_video != null)
             {
                 _video.Stop();
+                _video.targetTexture = null;
                 Destroy(_video);
                 _video = null;
             }
