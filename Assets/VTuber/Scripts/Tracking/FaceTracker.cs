@@ -41,6 +41,7 @@ namespace VTuber.Tracking
 
         Thread _worker;
         readonly AutoResetEvent _signal = new AutoResetEvent(false);
+        readonly ManualResetEvent _processed = new ManualResetEvent(false);
         volatile bool _running;
         volatile bool _readbackInFlight;
         volatile bool _workerBusy;
@@ -89,6 +90,7 @@ namespace VTuber.Tracking
         {
             if (_analysis != null) _analysis.Release();
             _signal.Dispose();
+            _processed.Dispose();
         }
 
         public void StartCamera(string deviceName, int width, int height, int fps)
@@ -274,7 +276,14 @@ namespace VTuber.Tracking
             {
                 var request = AsyncGPUReadback.Request(_analysis, 0, TextureFormat.RGBA32);
                 request.WaitForCompletion();
-                if (StoreReadback(request) && TakeReady()) Process();
+                // Vision must not run on the main thread (it can wait on work that needs the main thread), so the worker
+                // processes the frame while this thread waits for it with a bound.
+                if (StoreReadback(request))
+                {
+                    _processed.Reset();
+                    _signal.Set();
+                    _processed.WaitOne(2000);
+                }
             }
             else
             {
@@ -331,6 +340,7 @@ namespace VTuber.Tracking
                     Process();
                     _workerBusy = false;
                 }
+                _processed.Set();
             }
         }
 

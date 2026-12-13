@@ -220,4 +220,5 @@ bash Tools/verify.sh <名前> <出力フォルダ> -vtVrm モデル.vrm -vtVideo
 
 - [UniVRM](https://github.com/vrm-c/UniVRM) v0.131.4（MIT License）
 - [KlakSyphon](https://github.com/keijiro/KlakSyphon) 1.0.4（Unlicense）
+- [Noto Sans JP](https://github.com/notofonts/noto-cjk)（SIL Open Font License 1.1、設定画面の文字に使用。ライセンス文は `Assets/VTuber/Resources/Fonts/NotoSansJP-LICENSE.txt`）
 - Apple Vision / AVFoundation（macOS 標準）
