@@ -186,6 +186,8 @@ VRM に設定された揺れもの（SpringBone）を毎フレーム、描画の
 bash Tools/verify.sh <名前> <出力フォルダ> -vtVrm モデル.vrm -vtVideo 顔の動画.mp4 -vtAudio 音声.wav -vtSeconds 60 -vtCaptureEvery 15
 ```
 
+出力フォルダはプロジェクトの外の絶対パスで指定してください（プロジェクト内や相対パスは誤って作られたフォルダが残らないよう拒否します）。
+
 | オプション | 内容 |
 | --- | --- |
 | `-vtVrm` / `-vtVrm2` | 読み込む VRM（`-vtVrm2` は差し替えテスト用） |
