@@ -271,7 +271,7 @@ namespace VTuber.App
             if (emotion != (int)a.Emotion) a.Emotion = (Emotion)emotion;
 
             Section("姿勢");
-            s.avatarYaw = Slider("体の向き", s.avatarYaw, -45f, 45f, "0°", "°");
+            s.avatarYaw = Slider("体の向き", s.avatarYaw, -45f, 45f, "0", "°");
             s.armAngle = Slider("腕の下げ具合", s.armAngle, 55f, 88f, "0", "°");
             s.elbowBend = Slider("肘の曲げ具合", s.elbowBend, 0f, 60f, "0", "°");
             s.breathing = Slider("呼吸の大きさ", s.breathing, 0f, 2f);
