@@ -183,8 +183,8 @@ namespace VTuber.Tracking
 
         static float Openness(float value, float reference, AppSettings s)
         {
-            float closeAt = Mathf.Lerp(0.38f, 0.68f, Mathf.Clamp01(s.blinkSensitivity));
-            float openAt = closeAt + 0.25f;
+            float closeAt = Mathf.Lerp(0.28f, 0.68f, Mathf.Clamp01(s.eyeCloseEase));
+            float openAt = closeAt + 0.22f;
             return Mathf.Clamp01((value / reference - closeAt) / (openAt - closeAt));
         }
 

@@ -140,6 +140,7 @@ namespace VTuber.App
             for (int tab = 0; tab < SettingsUI.TabCount; tab++)
             {
                 ui.Tab = tab;
+                ui.ScrollY = ArgF("-vtUiScroll", 0f);
                 for (int f = 0; f < 12; f++) yield return null;
                 yield return new WaitForEndOfFrame();
                 var tex = ScreenCapture.CaptureScreenshotAsTexture();

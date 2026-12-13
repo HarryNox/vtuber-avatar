@@ -26,9 +26,10 @@ namespace VTuber.App
         }
 
         public static int TabCount => Tabs.Length;
+        public float ScrollY { set => _scroll.y = value; }
         Vector2 _scroll;
         Font _font;
-        GUIStyle _box, _header, _small, _notice, _value;
+        GUIStyle _box, _header, _small, _hint, _hintRight, _notice, _value;
         Texture2D _white;
         Material _preview;
         float[] _landmarks;
@@ -76,6 +77,8 @@ namespace VTuber.App
             _box = new GUIStyle(skin.box) { normal = { background = MakeTex(new Color(0.09f, 0.10f, 0.13f, 0.97f)) }, padding = new RectOffset(12, 12, 10, 12) };
             _header = new GUIStyle(skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, normal = { textColor = new Color(0.62f, 0.85f, 1f) } };
             _small = new GUIStyle(skin.label) { fontSize = 11, wordWrap = true, normal = { textColor = new Color(0.78f, 0.80f, 0.85f) } };
+            _hint = new GUIStyle(_small) { wordWrap = false };
+            _hintRight = new GUIStyle(_hint) { alignment = TextAnchor.UpperRight };
             _value = new GUIStyle(skin.label) { alignment = TextAnchor.MiddleRight, normal = { textColor = new Color(0.85f, 0.9f, 1f) } };
             _notice = new GUIStyle(skin.box) { fontSize = 15, wordWrap = true, alignment = TextAnchor.MiddleCenter, normal = { background = MakeTex(new Color(0.08f, 0.32f, 0.55f, 0.92f)), textColor = Color.white }, padding = new RectOffset(14, 14, 8, 8) };
             if (_app.PreviewShader != null) _preview = new Material(_app.PreviewShader) { hideFlags = HideFlags.DontSave };
@@ -328,7 +331,8 @@ namespace VTuber.App
             Note("なめらかさを上げると揺れが減り、下げると反応が速くなります。");
 
             Section("目と眉");
-            s.blinkSensitivity = Slider("まばたきの感度", s.blinkSensitivity, 0f, 1f);
+            s.eyeCloseEase = Slider("目の閉じやすさ", s.eyeCloseEase, 0f, 1f);
+            RangeHint("閉じにくい", "閉じやすい");
             s.linkEyes = GUILayout.Toggle(s.linkEyes, " 両目のまばたきを揃える（ウインクは残す）");
             s.autoBlinkWhenLost = GUILayout.Toggle(s.autoBlinkWhenLost, " 顔が見えないときは自動でまばたき");
             s.gazeEnabled = GUILayout.Toggle(s.gazeEnabled, " 視線を追跡する");
@@ -473,6 +477,17 @@ namespace VTuber.App
             GUILayout.Label(v.ToString(format) + unit, _value, GUILayout.Width(62));
             GUILayout.EndHorizontal();
             return v;
+        }
+
+        void RangeHint(string low, string high)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("", _hint, GUILayout.Width(170));
+            var r = GUILayoutUtility.GetRect(GUIContent.none, _hint, GUILayout.MinWidth(100), GUILayout.ExpandWidth(true));
+            GUILayout.Label("", _hint, GUILayout.Width(62));
+            GUILayout.EndHorizontal();
+            GUI.Label(r, low, _hint);
+            GUI.Label(r, high, _hintRight);
         }
 
         void Meter(string label, float value)

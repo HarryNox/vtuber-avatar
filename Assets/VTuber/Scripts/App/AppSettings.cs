@@ -41,7 +41,7 @@ namespace VTuber.App
         public float faceSmoothing = 0.5f;
 
         public bool linkEyes = true;
-        public float blinkSensitivity = 0.5f;
+        public float eyeCloseEase = 0.4f;
         public float browGain = 1f;
         public bool gazeEnabled = true;
         public float gazeGain = 1f;
