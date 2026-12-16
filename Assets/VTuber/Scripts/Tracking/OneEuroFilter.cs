@@ -29,7 +29,9 @@ namespace VTuber.Tracking
             _initialized = true;
         }
 
-        public float Filter(float x, float dt)
+        // weight (0-1) is how much this sample can be trusted: a low weight moves the value less, as if the sample
+        // were partly the previous value.
+        public float Filter(float x, float dt, float weight = 1f)
         {
             if (!_initialized || dt <= 0f)
             {
@@ -39,7 +41,7 @@ namespace VTuber.Tracking
             float dx = (x - _value) / dt;
             _derivative = Mathf.Lerp(_derivative, dx, Alpha(DerivativeCutoff, dt));
             float cutoff = MinCutoff + Beta * Mathf.Abs(_derivative);
-            _value = Mathf.Lerp(_value, x, Alpha(cutoff, dt));
+            _value = Mathf.Lerp(_value, x, Alpha(cutoff, dt) * Mathf.Clamp01(weight));
             return _value;
         }
 

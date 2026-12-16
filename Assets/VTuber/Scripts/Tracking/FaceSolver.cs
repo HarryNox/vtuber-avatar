@@ -106,6 +106,7 @@ namespace VTuber.Tracking
             if (_calibrationRemaining > 0f) Accumulate(o);
 
             ConfigureFilters(s);
+            float q = TrackingTuning.QualityWeighting ? Mathf.Clamp(o.Quality, 0.25f, 1f) : 1f;
 
             if (fresh || !_hasValue)
             {
@@ -113,14 +114,14 @@ namespace VTuber.Tracking
                 _pitch.Reset(pitch);
                 _roll.Reset(roll);
             }
-            _yaw.Filter(yaw, dt);
-            _pitch.Filter(pitch, dt);
-            _roll.Filter(roll, dt);
+            _yaw.Filter(yaw, dt, q);
+            _pitch.Filter(pitch, dt, q);
+            _roll.Filter(roll, dt, q);
 
             float leanX = (o.FaceCenter.x - c.faceX) / Mathf.Max(0.02f, c.faceScale) * 0.12f;
             float leanZ = (o.FaceScale / Mathf.Max(0.01f, c.faceScale) - 1f);
-            _leanX.Filter(Mathf.Clamp(leanX, -1.5f, 1.5f), dt);
-            _leanZ.Filter(Mathf.Clamp(leanZ, -0.5f, 0.5f), dt);
+            _leanX.Filter(Mathf.Clamp(leanX, -1.5f, 1.5f), dt, q);
+            _leanZ.Filter(Mathf.Clamp(leanZ, -0.5f, 0.5f), dt, q);
 
             float yawRad = Mathf.Abs(_yaw.Value) * Mathf.Deg2Rad;
             float pitchDown = Mathf.Max(0f, _pitch.Value);
@@ -137,22 +138,22 @@ namespace VTuber.Tracking
             if (float.IsNaN(_browRef)) _browRef = brow;
             _browRef = Mathf.Lerp(_browRef, brow, dt * 0.01f);
             float browDelta = (brow - _browRef) / 0.07f;
-            _brow.Filter(Mathf.Sign(browDelta) * Mathf.Max(0f, Mathf.Abs(browDelta) - 0.25f) / 0.75f, dt);
+            _brow.Filter(Mathf.Sign(browDelta) * Mathf.Max(0f, Mathf.Abs(browDelta) - 0.25f) / 0.75f, dt, q);
 
             if (float.IsNaN(_mouthClosedRef)) _mouthClosedRef = o.MouthOpen;
             if (o.MouthOpen < _mouthClosedRef) _mouthClosedRef = Mathf.Lerp(_mouthClosedRef, o.MouthOpen, dt * 0.5f);
             else _mouthClosedRef = Mathf.Lerp(_mouthClosedRef, o.MouthOpen, dt * 0.004f);
             float open = Mathf.Clamp01((o.MouthOpen - _mouthClosedRef - 0.004f) / 0.085f * s.mouthGain);
-            _mouth.Filter(open, dt);
+            _mouth.Filter(open, dt, q);
             if (float.IsNaN(_mouthWidthRef)) _mouthWidthRef = o.MouthWidth;
             _mouthWidthRef = Mathf.Lerp(_mouthWidthRef, o.MouthWidth, dt * 0.01f);
-            _wide.Filter(Mathf.Clamp((o.MouthWidth / Mathf.Max(0.1f, _mouthWidthRef) - 1f) / 0.12f, -1f, 1f), dt);
+            _wide.Filter(Mathf.Clamp((o.MouthWidth / Mathf.Max(0.1f, _mouthWidthRef) - 1f) / 0.12f, -1f, 1f), dt, q);
 
             float eyesOpen = Mathf.Min(_eyeL.Value, _eyeR.Value);
             if (eyesOpen > 0.6f)
             {
-                _gazeX.Filter(o.GazeX - c.gazeX, dt);
-                _gazeY.Filter(o.GazeY - c.gazeY, dt);
+                _gazeX.Filter(o.GazeX - c.gazeX, dt, q);
+                _gazeY.Filter(o.GazeY - c.gazeY, dt, q);
             }
             _hasValue = true;
         }

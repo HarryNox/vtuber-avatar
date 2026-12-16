@@ -12,13 +12,21 @@ namespace VTuber.Tracking
 
     public sealed class FaceTracker : MonoBehaviour
     {
+        // Vision gets the camera picture scaled to this width: enough for a face at a normal distance, and the scaling
+        // averages away part of the sensor noise. A small (distant) face gets a wider picture, up to the camera's width.
         const int AnalysisWidth = 640;
+        const int MaxAnalysisWidth = 1280;
+        const float MinEyeDistance = 40f;
 
         public FaceSourceKind SourceKind { get; private set; }
         public string SourceName { get; private set; } = "";
         public string Status { get; private set; } = "";
         public float TrackingFps { get; private set; }
         public float ProcessMs { get; private set; }
+        public TrackingStats Stats { get; private set; }
+        public int CameraWidth => _webcam != null ? _webcam.width : 0;
+        public int CameraHeight => _webcam != null ? _webcam.height : 0;
+        public float CameraFps { get; private set; }
         public Texture SourceTexture => SourceKind switch
         {
             FaceSourceKind.Camera => _webcam,
@@ -69,6 +77,16 @@ namespace VTuber.Tracking
 
         int _fpsCount;
         float _fpsTimer;
+        int _cameraFrames;
+        float _statsTimer, _statsLogTimer;
+        float _cameraStartTime;
+        bool _cameraRetried;
+        int _cameraRequestWidth, _cameraRequestHeight, _cameraRequestFps;
+        string _cameraRequestName;
+        int _analysisWidth = AnalysisWidth;
+        int _smallFaceFrames, _largeFaceFrames;
+        volatile bool _resetNative = true;
+        readonly TrackingStatsWindow _statsWindow = new TrackingStatsWindow(900);
         bool _nativeOk = true;
         bool _videoReleasedForQuit;
 
@@ -117,6 +135,7 @@ namespace VTuber.Tracking
         public void StartCamera(string deviceName, int width, int height, int fps)
         {
             StopSource();
+            _cameraRetried = false;
             var devices = WebCamTexture.devices;
             if (devices.Length == 0)
             {
@@ -130,6 +149,11 @@ namespace VTuber.Tracking
             _webcam.Play();
             SourceKind = FaceSourceKind.Camera;
             SourceName = chosen;
+            _cameraRequestName = chosen;
+            _cameraRequestWidth = width;
+            _cameraRequestHeight = height;
+            _cameraRequestFps = fps;
+            _cameraStartTime = Time.unscaledTime;
             Status = _webcam.isPlaying ? "" : "カメラを開始できません（カメラの許可を確認してください）";
         }
 
@@ -209,6 +233,10 @@ namespace VTuber.Tracking
             }
             _images = null;
             _lastVideoFrame = -1;
+            _resetNative = true;
+            _analysisWidth = AnalysisWidth;
+            _smallFaceFrames = _largeFaceFrames = 0;
+            _statsWindow.Clear();
             _newFrame = false;
             lock (_pixelLock) _readyValid = false;
             SourceKind = FaceSourceKind.None;
@@ -252,13 +280,18 @@ namespace VTuber.Tracking
 
             if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.isPlaying && Status.StartsWith("カメラを開始"))
                 Status = "";
+            UpdateCameraHealth();
+            UpdateStats();
 
             if (_video != null && VideoFollowsGameTime && _video.isPlaying)
                 _video.externalReferenceTime += Time.deltaTime;
 
             if (!_nativeOk) return;
             if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.didUpdateThisFrame && _webcam.width > 16)
+            {
                 _newFrame = true;
+                _cameraFrames++;
+            }
             else if (SourceKind == FaceSourceKind.Video && _video != null && _video.isPrepared && _videoTexture != null && _video.frame >= 0 && _video.frame != _lastVideoFrame)
             {
                 _lastVideoFrame = _video.frame;
@@ -279,8 +312,8 @@ namespace VTuber.Tracking
             if (source == null) return;
             _newFrame = false;
 
-            int w = AnalysisWidth;
-            int h = Mathf.Max(16, Mathf.RoundToInt(AnalysisWidth * (float)source.height / source.width));
+            int w = Mathf.Min(_analysisWidth, Mathf.Max(AnalysisWidth, source.width));
+            int h = Mathf.Max(16, Mathf.RoundToInt(w * (float)source.height / source.width));
             if (_analysis == null || _analysis.width != w || _analysis.height != h)
             {
                 if (_analysis != null) _analysis.Release();
@@ -351,6 +384,74 @@ namespace VTuber.Tracking
             }
         }
 
+        // A face far from the camera covers few pixels and its landmarks get unreliable: give Vision a wider picture then.
+        void AdaptAnalysisWidth(in FaceObservation o)
+        {
+            if (!o.Found || !TrackingTuning.AdaptiveResolution) return;
+            // Only a face that stays small for half a second counts; single bad detections must not change the width.
+            float eye = o.EyeDistancePixels;
+            _smallFaceFrames = eye < MinEyeDistance ? _smallFaceFrames + 1 : 0;
+            _largeFaceFrames = eye > MinEyeDistance * 2.2f ? _largeFaceFrames + 1 : 0;
+            if (_smallFaceFrames >= 15 && _analysisWidth < MaxAnalysisWidth)
+            {
+                _analysisWidth = Mathf.Min(MaxAnalysisWidth, Mathf.CeilToInt(_analysisWidth * MinEyeDistance * 1.25f / Mathf.Max(eye, 8f) / 32f) * 32);
+                _smallFaceFrames = 0;
+            }
+            else if (_largeFaceFrames >= 15 && _analysisWidth > AnalysisWidth)
+            {
+                _analysisWidth = Mathf.Max(AnalysisWidth, Mathf.CeilToInt(_analysisWidth * MinEyeDistance * 1.6f / eye / 32f) * 32);
+                _largeFaceFrames = 0;
+            }
+        }
+
+        void UpdateCameraHealth()
+        {
+            if (SourceKind != FaceSourceKind.Camera || _webcam == null) return;
+            // A camera that cannot deliver the requested size sometimes does not start at all: fall back to 640x480 once.
+            if (!_cameraRetried && _webcam.width <= 16 && Time.unscaledTime - _cameraStartTime > 4f && _cameraRequestWidth > 640)
+            {
+                _cameraRetried = true;
+                string name = _cameraRequestName;
+                int fps = _cameraRequestFps;
+                StopSource();
+                _cameraRetried = true;
+                _webcam = new WebCamTexture(name, 640, 480, fps);
+                _webcam.Play();
+                SourceKind = FaceSourceKind.Camera;
+                SourceName = name;
+                _cameraRequestName = name;
+                _cameraRequestWidth = 640;
+                _cameraRequestHeight = 480;
+                _cameraRequestFps = fps;
+                _cameraStartTime = Time.unscaledTime;
+                Debug.Log("[VTuber] camera did not start at the requested size; retrying at 640x480");
+            }
+        }
+
+        void UpdateStats()
+        {
+            _statsTimer += Time.unscaledDeltaTime;
+            if (_statsTimer < 1f) return;
+            CameraFps = _cameraFrames / _statsTimer;
+            _cameraFrames = 0;
+            _statsTimer = 0f;
+            Stats = _statsWindow.Summarize();
+            _statsLogTimer += 1f;
+            if (_statsLogTimer >= 60f && Stats.Frames > 0)
+            {
+                _statsLogTimer = 0f;
+                Debug.Log("[VTuber] " + DescribeStats());
+            }
+        }
+
+        public string DescribeStats()
+        {
+            var t = Stats;
+            return $"tracking (last {t.Seconds:0}s, {t.Frames} frames): lost {t.LostRatio * 100f:0.0}%, landmark jitter {t.Jitter:0.00}% of eye distance, " +
+                   $"face brightness {t.Brightness:0} gain {t.Gain:0.00} noise {t.Noise:0.0} smoothed {t.SmoothedRatio * 100f:0}%, quality {t.Quality:0.00}, " +
+                   $"analysis {_analysisWidth}px, camera {CameraWidth}x{CameraHeight} {CameraFps:0.0}fps, vision {ProcessMs:0.0}ms";
+        }
+
         public string DebugState => $"results={_sequence} inFlight={_readbackInFlight} workerBusy={_workerBusy} ready={_readyValid} image={_imageIndex}";
 
         void WorkerLoop()
@@ -372,11 +473,20 @@ namespace VTuber.Tracking
         {
             try
             {
+                if (_resetNative)
+                {
+                    _resetNative = false;
+                    NativeFace.VT_ResetTracking();
+                    TrackingTuning.ApplyNative();
+                    _statsWindow.ResetHistory();
+                }
                 fixed (byte* p = _pixels)
                 fixed (float* o = _workOutput)
                     NativeFace.VT_Process(p, _pixelWidth, _pixelHeight, 1, o, _workOutput.Length);
                 FaceObservation.Extract(_workOutput, _pixelWidth, _pixelHeight, ref _workObservation);
                 _workObservation.Time = _pixelTime;
+                _workObservation.LandmarkJitter = _statsWindow.Add(_workOutput, in _workObservation);
+                AdaptAnalysisWidth(in _workObservation);
                 lock (_lock)
                 {
                     _latest = _workObservation;

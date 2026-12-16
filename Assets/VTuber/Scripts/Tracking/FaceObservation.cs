@@ -25,13 +25,39 @@ namespace VTuber.Tracking
 
         public Vector2 FaceCenter;
         public float FaceScale;
+        public float EyeDistancePixels;
+
+        // How much this frame can be trusted (0.25-1): lower when Vision reports imprecise landmarks or the face is cut
+        // off by the image border. Filters move less on low-quality frames.
+        public float Quality;
+        // 0-1, 0 when landmarks reach past the image border (the face is partly out of the picture).
+        public float Inside;
+        public float Precision;
+        public float Brightness;
+        public float Gain;
+        public float Noise;
+        public bool Smoothed;
+        // Shake of the landmarks against the two previous frames, in percent of the eye distance (NaN if unknown).
+        public float LandmarkJitter;
+
+        // Vision's mean per-point precision estimate on a clean, well-lit webcam frame. Noisier frames score higher.
+        const float CleanPrecision = 0.0115f;
 
         public static bool Extract(float[] o, int width, int height, ref FaceObservation f)
         {
             f.Found = false;
-            f.ProcessMs = o[9];
-            if (o[0] < 0.5f) return false;
-            f.Confidence = o[4];
+            f.ProcessMs = o[FaceHeader.ProcessMs];
+            f.Brightness = o[FaceHeader.Brightness];
+            f.Gain = o[FaceHeader.Gain];
+            f.Noise = o[FaceHeader.Noise];
+            f.Smoothed = o[FaceHeader.Smoothed] > 0.5f;
+            if (o[FaceHeader.Found] < 0.5f) return false;
+            f.Confidence = o[FaceHeader.LandmarkConfidence];
+            f.Precision = o[FaceHeader.Precision];
+            // Landmarks of a face that is partly out of the picture are guesses; the detector's own angles stay usable.
+            f.Inside = TrackingTuning.BorderAware ? Mathf.Clamp01((o[FaceHeader.BorderMargin] + 0.2f) / 0.4f) : 1f;
+            float precisionQuality = f.Precision > 1e-4f ? Mathf.Clamp(CleanPrecision / f.Precision, 0.25f, 1f) : 1f;
+            f.Quality = Mathf.Min(precisionQuality, Mathf.Max(0.25f, f.Inside));
 
             int eyeA = Count(o, FaceRegion.EyeA), eyeB = Count(o, FaceRegion.EyeB);
             int inner = Count(o, FaceRegion.InnerLips), outer = Count(o, FaceRegion.OuterLips);
@@ -74,8 +100,8 @@ namespace VTuber.Tracking
             float landmarkYaw = Mathf.Asin(yawRatio) * Mathf.Rad2Deg;
             float landmarkPitch = (-noseTip.y - 0.72f) / 0.35f * Mathf.Rad2Deg;
 
-            f.Yaw = Mathf.Lerp(o[1] * Mathf.Rad2Deg, landmarkYaw, 0.7f);
-            f.Pitch = Mathf.Lerp(o[2] * Mathf.Rad2Deg, landmarkPitch, 0.5f);
+            f.Yaw = Mathf.Lerp(o[FaceHeader.Yaw] * Mathf.Rad2Deg, landmarkYaw, 0.7f * f.Inside);
+            f.Pitch = Mathf.Lerp(o[FaceHeader.Pitch] * Mathf.Rad2Deg, landmarkPitch, 0.5f * f.Inside);
             f.Roll = angle * Mathf.Rad2Deg;
 
             f.EyeLeft = EyeOpenness(o, leftEye, frame);
@@ -106,6 +132,7 @@ namespace VTuber.Tracking
 
             f.FaceCenter = new Vector2(mid.x / width, mid.y / height);
             f.FaceScale = iod / width;
+            f.EyeDistancePixels = iod;
             f.Found = true;
             return true;
         }

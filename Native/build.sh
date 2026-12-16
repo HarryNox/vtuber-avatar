@@ -7,7 +7,7 @@ mkdir -p build "$OUT/Contents/MacOS"
 for arch in arm64 x86_64; do
   xcrun clang -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -fobjc-arc -O2 -arch $arch -mmacosx-version-min=12.0 -bundle VTFaceTracker.m \
     -framework Foundation -framework AppKit -framework AVFoundation -framework Vision \
-    -framework CoreVideo -framework QuartzCore -framework UniformTypeIdentifiers \
+    -framework CoreVideo -framework QuartzCore -framework UniformTypeIdentifiers -framework Accelerate \
     -o build/VTFaceTracker_$arch
 done
 lipo -create build/VTFaceTracker_arm64 build/VTFaceTracker_x86_64 -output "$OUT/Contents/MacOS/VTFaceTracker"

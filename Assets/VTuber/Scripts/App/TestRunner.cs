@@ -48,6 +48,13 @@ namespace VTuber.App
             _app.Tracker.Synchronous = !realtime;
 
             VTuber.Avatar.AvatarHost.FitSleeveColliders = Arg("-vtFitColliders", "1") == "1";
+            // Robustness measures can be switched off one by one (or all with -vtTrackLegacy 1) to compare with before.
+            bool legacy = Arg("-vtTrackLegacy", "0") == "1";
+            VTuber.Tracking.TrackingTuning.Enhance = Arg("-vtEnhance", legacy ? "0" : "1") == "1";
+            VTuber.Tracking.TrackingTuning.BorderAware = Arg("-vtBorder", legacy ? "0" : "1") == "1";
+            VTuber.Tracking.TrackingTuning.QualityWeighting = Arg("-vtQuality", legacy ? "0" : "1") == "1";
+            VTuber.Tracking.TrackingTuning.AdaptiveResolution = Arg("-vtAdaptiveWidth", legacy ? "0" : "1") == "1";
+            if (Arg("-vtEyeCloseEase") != null) s.eyeCloseEase = ArgF("-vtEyeCloseEase", s.eyeCloseEase);
             Log($"test start realtime={realtime} out={_out}");
             if (Arg("-vtUiShots") == "1") StartCoroutine(Heartbeat());
             string vrm = Arg("-vtVrm");
@@ -119,6 +126,7 @@ namespace VTuber.App
                 if (videoDone && audioDone && frame > 30) break;
             }
             Log($"frames={frame} duration={Time.time - start:0.00}s");
+            Log(_app.Tracker.DescribeStats());
             Finish();
         }
 
@@ -234,7 +242,8 @@ namespace VTuber.App
             _log.WriteLine("frame,time,found,confidence,obs_yaw,obs_pitch,obs_roll,obs_eyeL,obs_eyeR,obs_mouth,obs_mouthW,obs_brow,obs_gazeX," +
                            "tracking,head_yaw,head_pitch,head_roll,lean_roll,blinkL,blinkR,brow,look_yaw,look_pitch," +
                            "aa,ih,ou,ee,oh,audio_level,p_a,p_i,p_u,p_e,p_o," +
-                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside");
+                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside," +
+                           "quality,inside,precision,brightness,gain,noise,smoothed,lm_jitter,eye_px");
         }
 
         void WriteRow(int frame)
@@ -257,7 +266,9 @@ namespace VTuber.App
                 .Append(av.ActualWeight(ExpressionKey.Aa)).Append(av.ActualWeight(ExpressionKey.Ih)).Append(av.ActualWeight(ExpressionKey.Ou))
                 .Append(av.ActualWeight(ExpressionKey.Ee)).Append(av.ActualWeight(ExpressionKey.Oh))
                 .Append(_app.Tracker.TrackingFps).Append(_app.Tracker.ProcessMs).Append(_app.RenderFps)
-                .Append(av.SpringDeviation).Append(av.SpringJointsInsideSleeves);
+                .Append(av.SpringDeviation).Append(av.SpringJointsInsideSleeves)
+                .Append(o.Quality).Append(o.Inside).Append(o.Precision).Append(o.Brightness).Append(o.Gain).Append(o.Noise)
+                .Append(o.Smoothed ? 1 : 0).Append(o.LandmarkJitter).Append(o.EyeDistancePixels);
             _line.Length--;
             _log.WriteLine(_line.ToString());
         }
