@@ -128,10 +128,15 @@ namespace VTuber.Tracking
             BodyFound = shoulders;
             if (!shoulders)
             {
-                _left.Miss(dt);
-                _right.Miss(dt);
+                _left.MissArm();
+                _right.MissArm();
                 // A hand close to the camera without the shoulders in view still moves the fingers (not the arm).
                 if (s.fingersEnabled) ObserveHandsOnly(o, s, mx, w, h, dt);
+                else
+                {
+                    _left.MissHand(dt);
+                    _right.MissHand(dt);
+                }
                 return;
             }
 
@@ -597,9 +602,11 @@ namespace VTuber.Tracking
 
             public void Miss(float dt)
             {
-                _wristEnter = _elbowEnter = 0;
+                MissArm();
                 MissHand(dt);
             }
+
+            public void MissArm() => _wristEnter = _elbowEnter = 0;
 
             public void MissHand(float dt) => _handEnter = 0;
 

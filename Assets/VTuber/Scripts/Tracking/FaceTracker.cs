@@ -103,8 +103,12 @@ namespace VTuber.Tracking
         // A VideoPlayer still alive when the engine shuts down can hang the quit forever, so release it a few frames earlier.
         bool ReleaseVideoBeforeQuit()
         {
-            if (_video == null || _videoReleasedForQuit) return true;
+            if (_videoReleasedForQuit) return true;
             _videoReleasedForQuit = true;
+            // Vision requests still running on the worker threads while the engine shuts down can hang the quit:
+            // let them finish now, while everything is still alive.
+            StopWorkers(3000);
+            if (_video == null) return true;
             StopSource();
             StartCoroutine(QuitAfterVideoReleased());
             return false;
@@ -120,12 +124,17 @@ namespace VTuber.Tracking
         void OnDisable()
         {
             Application.wantsToQuit -= ReleaseVideoBeforeQuit;
+            StopWorkers(500);
+            StopSource();
+        }
+
+        void StopWorkers(int timeoutMs)
+        {
             _running = false;
             _signal.Set();
-            _worker?.Join(500);
+            Body.Stop(timeoutMs);
+            _worker?.Join(timeoutMs);
             _worker = null;
-            Body.Stop();
-            StopSource();
         }
 
         void OnDestroy()
@@ -274,6 +283,7 @@ namespace VTuber.Tracking
 
         void Update()
         {
+            if (_videoReleasedForQuit) return;
             _fpsTimer += Time.unscaledDeltaTime;
             if (_fpsTimer >= 1f)
             {

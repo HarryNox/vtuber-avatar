@@ -270,12 +270,13 @@ namespace VTuber.Avatar
                     _lower.localRotation = _qLower;
                     _hand.localRotation = _qHand;
                     // Smoothing and the blend from the rest pose can lag into the body: fix the pose actually shown.
-                    if (TrackingTuning.BodyCollision) Depenetrate(rig, S);
+                    if (TrackingTuning.BodyCollision) ApplyCollision(rig, S, dt);
                 }
                 else
                 {
                     _active = false;
                     _hasZ = false;
+                    _fixUpper = _fixHand = Quaternion.identity;
                 }
 
                 ApplyFingers(p, dt);
@@ -383,38 +384,55 @@ namespace VTuber.Avatar
                 if (cp < _foreRadius) pole += np * (_foreRadius - cp);
             }
 
-            // Pushes the shown arm out of the torso and head: the hand turns away if only the hand is inside,
-            // otherwise the whole arm swings out about the shoulder.
-            void Depenetrate(BodyRig rig, Vector3 S)
+            Quaternion _fixUpper = Quaternion.identity, _fixHand = Quaternion.identity;
+            const float FixSpeed = 360f;
+
+            // The correction that keeps the arm out of the body changes at a limited speed, so the arm slides along the
+            // body instead of snapping; only a deep remaining penetration is removed at once.
+            void ApplyCollision(BodyRig rig, Vector3 S, float dt)
             {
-                const float margin = 0.008f;
+                Quaternion upper = _upper.rotation, handLocal = _hand.localRotation;
+                Depenetrate(rig, S, 0.004f);
+                Quaternion needUpper = _upper.rotation * Quaternion.Inverse(upper);
+                Quaternion needHand = Quaternion.Inverse(handLocal) * _hand.localRotation;
+                float step = dt > 0f ? FixSpeed * dt : 360f;
+                _fixUpper = Quaternion.RotateTowards(_fixUpper, needUpper, step);
+                _fixHand = Quaternion.RotateTowards(_fixHand, needHand, step);
+                _upper.rotation = _fixUpper * upper;
+                _hand.localRotation = handLocal * _fixHand;
+                Depenetrate(rig, S, -0.015f);
+            }
+
+            // Pushes the shown arm out of the torso and head: the hand turns away if only the hand is inside,
+            // otherwise the whole arm swings out about the shoulder. Only the shown pose changes, not the smoothed
+            // state, so the correction follows the smoothed motion continuously instead of fighting it.
+            // The elbow is left to the pole push of the solver: swinging the arm for a point that close to the
+            // shoulder would throw the hand far.
+            void Depenetrate(BodyRig rig, Vector3 S, float margin)
+            {
                 for (int i = 0; i < 4; i++)
                 {
                     Vector3 E = rig.P(_lower), W = rig.P(_hand);
                     Vector3 hc = W + (rig.R(_hand) * _handDir) * (_handLength * 0.35f);
-                    float cE = rig.Clearance(E, out var nE) - margin;
                     float cM = rig.Clearance((E + W) * 0.5f, out var nM) - margin;
                     float cW = rig.Clearance(W, out var nW) - margin;
                     float cH = rig.Clearance(hc, out var nH) - margin;
-                    float arm = Mathf.Min(cE, Mathf.Min(cM, cW));
+                    float arm = Mathf.Min(cM, cW);
                     if (arm >= 0f && cH >= 0f) return;
                     if (arm >= 0f)
                     {
-                        Vector3 target = hc + nH * (-cH + 0.002f);
+                        Vector3 target = hc + nH * (-cH + Mathf.Max(0.002f, margin + 0.002f));
                         Quaternion fix = Quaternion.FromToRotation(hc - W, target - W);
                         _hand.rotation = rig._root.rotation * fix * rig.R(_hand);
-                        _qHand = _hand.localRotation;
                         continue;
                     }
                     Vector3 pt, n;
                     float c;
-                    if (cE <= cM && cE <= cW) { pt = E; n = nE; c = cE; }
-                    else if (cM <= cW) { pt = (E + W) * 0.5f; n = nM; c = cM; }
+                    if (cM <= cW) { pt = (E + W) * 0.5f; n = nM; c = cM; }
                     else { pt = W; n = nW; c = cW; }
-                    Vector3 moved = pt + n * (-c + 0.002f);
+                    Vector3 moved = pt + n * (-c + Mathf.Max(0.002f, margin + 0.002f));
                     Quaternion swing = Quaternion.FromToRotation(pt - S, moved - S);
                     _upper.rotation = rig._root.rotation * swing * rig.R(_upper);
-                    _qUpper = _upper.localRotation;
                 }
             }
 

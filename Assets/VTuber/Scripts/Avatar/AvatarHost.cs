@@ -134,6 +134,7 @@ namespace VTuber.Avatar
             _springJoints.Clear();
             _springRest.Clear();
             _sleeves = null;
+            _armCapsules = null;
             Rig.Clear();
             _availableExpressions.Clear();
             Destroy(go);
@@ -215,7 +216,7 @@ namespace VTuber.Avatar
         public static bool FitSleeveColliders = true;
         readonly List<Transform> _springJoints = new List<Transform>();
         readonly List<Quaternion> _springRest = new List<Quaternion>();
-        List<SpringColliderFitter.Capsule> _sleeves;
+        List<SpringColliderFitter.Capsule> _sleeves, _armCapsules;
 
         public int AddedColliders { get; private set; }
         public BodyRig Rig { get; } = new BodyRig();
@@ -225,6 +226,11 @@ namespace VTuber.Avatar
         {
             FastSpringBoneService.Instance.UpdateType = FastSpringBoneService.UpdateTypes.Manual;
             _sleeves = SpringColliderFitter.Measure(instance);
+            var armBones = new HashSet<Transform>();
+            foreach (var b in new[] { HumanBodyBones.LeftShoulder, HumanBodyBones.RightShoulder, HumanBodyBones.LeftUpperArm,
+                         HumanBodyBones.RightUpperArm, HumanBodyBones.LeftLowerArm, HumanBodyBones.RightLowerArm })
+                if (instance.TryGetBoneTransform(b, out var t)) armBones.Add(t);
+            _armCapsules = _sleeves.FindAll(c => armBones.Contains(c.Bone));
             AddedColliders = FitSleeveColliders ? SpringColliderFitter.Apply(instance, _sleeves) : 0;
             if (AddedColliders > 0) instance.Runtime.SpringBone.ReconstructSpringBone();
             foreach (var spring in instance.SpringBone.Springs)
@@ -253,6 +259,7 @@ namespace VTuber.Avatar
         }
 
         public int SpringJointsInsideSleeves => _sleeves == null ? 0 : SpringColliderFitter.CountInside(_springJoints, _sleeves);
+        public int SpringJointsInsideArms => _armCapsules == null ? 0 : SpringColliderFitter.CountInside(_springJoints, _armCapsules);
         public int SpringJointCount => _springJoints.Count;
 
         void FindBrowShapes(GameObject root)

@@ -60,10 +60,14 @@ namespace VTuber.Tracking
             if (_has3D) _depth.Start(ProcessDepth, System.Threading.ThreadPriority.BelowNormal);
         }
 
-        public void Stop()
+        public void Stop(int timeoutMs = 500)
         {
-            _pose.Stop();
-            _depth.Stop();
+            // Ask both threads first so a slow 3D request and the 2D pass finish in parallel.
+            _pose.RequestStop();
+            _depth.RequestStop();
+            _pose.Stop(timeoutMs);
+            _depth.Stop(timeoutMs);
+            _syncPending = _syncDepthPending = false;
         }
 
         public void Reset()
@@ -85,7 +89,7 @@ namespace VTuber.Tracking
         // Called on the main thread with each frame that was read back for the face pass.
         public void Submit(NativeArray<byte> data, int width, int height, double time)
         {
-            if (!_nativeOk || !Active) return;
+            if (!_nativeOk || !Active || !_pose.Running) return;
             _pose.Store(data, width, height, time);
             bool depth = _has3D && Depth3DEnabled && (BodyEnabled || HandsEnabled);
             if (Synchronous)
@@ -231,13 +235,21 @@ namespace VTuber.Tracking
                 _thread.Start();
             }
 
-            public void Stop()
+            public bool Running => _thread != null && _running;
+
+            public void RequestStop()
             {
-                if (_thread == null) return;
                 _running = false;
                 _signal.Set();
-                _thread.Join(500);
+            }
+
+            public void Stop(int timeoutMs)
+            {
+                if (_thread == null) return;
+                RequestStop();
+                _thread.Join(timeoutMs);
                 _thread = null;
+                _done.Set();
             }
 
             public void Store(NativeArray<byte> data, int width, int height, double time)

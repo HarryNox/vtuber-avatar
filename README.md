@@ -235,7 +235,7 @@ bash Tools/verify.sh <名前> <出力フォルダ> -vtVrm モデル.vrm -vtVideo
 | `-vtArmGain` | 「腕の動きの大きさ」を指定する |
 | `-vtTrackLegacy 1` | 顔認識の頑健化（暗さ・ノイズの補正、はみ出し時の角度、精度に応じた平滑化、小さい顔の解像度調整）をすべて切って以前の動きと比べる。個別には `-vtEnhance 0` `-vtBorder 0` `-vtQuality 0` `-vtAdaptiveWidth 0` |
 
-`log.csv` の後半の列には、体の認識（`body_found`・`body_fps`・`body3d_fps`）、胴の傾き・前かがみ・ひねり・肩（`torso_*`・`shrug`）、手や腕と胴体・頭との最小距離（`clearance`、負ならめり込み）、腕の関節の最大角速度（`ang_speed`、度/秒）、左右の腕ごと（`L_`・`R_`、アバターから見た左右）の追跡の重み（`arm_w`・`elbow_w`・`hand_w`・`finger_w`）、カメラで見た肩・肘・手首・中指の先の位置（`o_*`）とアバターの肘・手首・中指の先の位置（`a_*`、腕の長さで割った値）が記録されます。
+`log.csv` の後半の列には、体の認識（`body_found`・`body_fps`・`body3d_fps`）、胴の傾き・前かがみ・ひねり・肩（`torso_*`・`shrug`）、手や腕と胴体・頭との最小距離（`clearance`、負ならめり込み）、袖の当たり判定の中に入った髪の揺れものの関節の数（`spring_inside_arm`）、腕の関節の最大角速度（`ang_speed`、度/秒）、左右の腕ごと（`L_`・`R_`、アバターから見た左右）の追跡の重み（`arm_w`・`elbow_w`・`hand_w`・`finger_w`）、カメラで見た肩・肘・手首・中指の先の位置（`o_*`）とアバターの肘・手首・中指の先の位置（`a_*`、腕の長さで割った値）が記録されます。
 
 出力フォルダの `log.csv` には、フレームごとの追跡値（顔の向き・目・口など）、アバターに渡した値、実際のボーンの角度、表情の重み、認識の質（`quality`・`inside`・`precision`）、顔の明るさと補正（`brightness`・`gain`・`noise`・`smoothed`）、点の揺れ（`lm_jitter`）が記録されます。
 

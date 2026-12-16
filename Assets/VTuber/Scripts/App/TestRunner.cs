@@ -256,7 +256,7 @@ namespace VTuber.App
             _log.WriteLine("frame,time,found,confidence,obs_yaw,obs_pitch,obs_roll,obs_eyeL,obs_eyeR,obs_mouth,obs_mouthW,obs_brow,obs_gazeX," +
                            "tracking,head_yaw,head_pitch,head_roll,lean_roll,blinkL,blinkR,brow,look_yaw,look_pitch," +
                            "aa,ih,ou,ee,oh,audio_level,p_a,p_i,p_u,p_e,p_o," +
-                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside," +
+                           "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside,spring_inside_arm," +
                            "quality,inside,precision,brightness,gain,noise,smoothed,lm_jitter,eye_px," +
                            "body_found,body_fps,body_ms,body3d_fps,body3d_ms,torso_w,torso_roll,torso_pitch,torso_yaw,shrug,upper_len,fore_len,clearance,ang_speed," +
                            BodyColumns("L") + "," + BodyColumns("R"));
@@ -293,7 +293,7 @@ namespace VTuber.App
                 .Append(av.ActualWeight(ExpressionKey.Aa)).Append(av.ActualWeight(ExpressionKey.Ih)).Append(av.ActualWeight(ExpressionKey.Ou))
                 .Append(av.ActualWeight(ExpressionKey.Ee)).Append(av.ActualWeight(ExpressionKey.Oh))
                 .Append(_app.Tracker.TrackingFps).Append(_app.Tracker.ProcessMs).Append(_app.RenderFps)
-                .Append(av.SpringDeviation).Append(av.SpringJointsInsideSleeves)
+                .Append(av.SpringDeviation).Append(av.SpringJointsInsideSleeves).Append(av.SpringJointsInsideArms)
                 .Append(o.Quality).Append(o.Inside).Append(o.Precision).Append(o.Brightness).Append(o.Gain).Append(o.Noise)
                 .Append(o.Smoothed ? 1 : 0).Append(o.LandmarkJitter).Append(o.EyeDistancePixels);
             var bs = _app.BodySolver;
