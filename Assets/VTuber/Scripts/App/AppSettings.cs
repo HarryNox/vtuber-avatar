@@ -23,7 +23,8 @@ namespace VTuber.App
     [Serializable]
     public sealed class AppSettings
     {
-        public int version = 1;
+        public const int CurrentVersion = 2;
+        public int version = CurrentVersion;
         public string vrmPath = "";
 
         public string cameraDevice = "";
@@ -97,6 +98,7 @@ namespace VTuber.App
                     if (s != null)
                     {
                         s.calibration ??= new Calibration();
+                        s.Migrate();
                         return s;
                     }
                 }
@@ -106,6 +108,17 @@ namespace VTuber.App
                 Debug.LogWarning("設定ファイルを読み込めませんでした: " + e.Message);
             }
             return new AppSettings();
+        }
+
+        void Migrate()
+        {
+            // Version 2: 640x480 gives Vision a noisier, narrower picture than 1280x720 scaled down; move to 1280x720.
+            if (version < 2 && cameraWidth == 640 && cameraHeight == 480)
+            {
+                cameraWidth = 1280;
+                cameraHeight = 720;
+            }
+            version = CurrentVersion;
         }
 
         public void Save(string path = null)

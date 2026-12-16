@@ -123,9 +123,7 @@ namespace VTuber.Tracking
             _leanX.Filter(Mathf.Clamp(leanX, -1.5f, 1.5f), dt, q);
             _leanZ.Filter(Mathf.Clamp(leanZ, -0.5f, 0.5f), dt, q);
 
-            float yawRad = Mathf.Abs(_yaw.Value) * Mathf.Deg2Rad;
-            float pitchDown = Mathf.Max(0f, _pitch.Value);
-            float eyeComp = 1f + pitchDown * 0.008f + yawRad * 0.15f;
+            float eyeComp = EyePoseCompensation(_pitch.Value, _yaw.Value);
             float eyeL = o.EyeLeft * eyeComp, eyeR = o.EyeRight * eyeComp;
             RawEyeLeft = eyeL;
             RawEyeRight = eyeR;
@@ -173,6 +171,17 @@ namespace VTuber.Tracking
             _gazeX.MinCutoff = _gazeY.MinCutoff = Mathf.Lerp(2f, 0.5f, f);
         }
 
+        // While the eyes stay on the camera, tilting the head down turns the eyes up inside the head and the lids open wider
+        // (about +1.5% per degree in the test recordings); tilting it up makes them look narrower (about -0.5% per degree).
+        // Pitch is relative to the calibrated front, so a camera below the face (looking down into it) is already neutral.
+        static float EyePoseCompensation(float pitch, float yaw)
+        {
+            if (!TrackingTuning.EyePitchModel)
+                return 1f + Mathf.Max(0f, pitch) * 0.008f + Mathf.Abs(yaw) * Mathf.Deg2Rad * 0.15f;
+            float apparent = 1f + 0.015f * Mathf.Clamp(pitch, 0f, 25f) + 0.005f * Mathf.Clamp(pitch, -30f, 0f);
+            return (1f + Mathf.Abs(yaw) * Mathf.Deg2Rad * 0.05f) / apparent;
+        }
+
         // Tracks roughly the 85th percentile so that blinks do not drag the reference down.
         static void AdaptOpenReference(ref float reference, float value, float dt)
         {
@@ -184,7 +193,9 @@ namespace VTuber.Tracking
 
         static float Openness(float value, float reference, AppSettings s)
         {
-            float closeAt = Mathf.Lerp(0.28f, 0.68f, Mathf.Clamp01(s.eyeCloseEase));
+            // The left end reaches further than before (0.22 instead of 0.28) for eyes that close too easily; the default (0.4) is unchanged.
+            float ease = Mathf.Clamp01(s.eyeCloseEase);
+            float closeAt = ease < 0.4f ? Mathf.Lerp(0.22f, 0.44f, ease / 0.4f) : Mathf.Lerp(0.44f, 0.68f, (ease - 0.4f) / 0.6f);
             float openAt = closeAt + 0.22f;
             return Mathf.Clamp01((value / reference - closeAt) / (openAt - closeAt));
         }

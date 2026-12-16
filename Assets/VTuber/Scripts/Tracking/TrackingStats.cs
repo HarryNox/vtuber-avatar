@@ -31,7 +31,7 @@ namespace VTuber.Tracking
         }
 
         // A jump larger than this (a re-detection after a loss, a wrong face) says nothing about the shake of the points.
-        const float MaxJitter = 25f;
+        const float MaxJitter = 50f;
 
         readonly Entry[] _entries;
         readonly object _lock = new object();

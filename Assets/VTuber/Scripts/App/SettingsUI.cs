@@ -347,6 +347,24 @@ namespace VTuber.App
             Meter("左まばたき", _app.Pose.BlinkLeft);
             Meter("右まばたき", _app.Pose.BlinkRight);
             Meter("眉", _app.Pose.BrowUp * 0.5f + 0.5f);
+
+            Section("認識の状態（直近 30 秒）");
+            var st = t.Stats;
+            if (st.Frames == 0)
+            {
+                Note("まだ映像がありません。");
+                return;
+            }
+            GUILayout.Label($"顔を見失った割合: {st.LostRatio * 100f:0.0}%（{st.Frames} フレーム中）", _small);
+            GUILayout.Label(float.IsNaN(st.Jitter) ? "顔の点の揺れ: —" : $"顔の点の揺れ: {st.Jitter:0.00}（目の間隔に対する %。明るい部屋で 10 前後、15 を超えると不安定）", _small);
+            string light = st.Brightness < 0f ? "—" : st.Gain > 1.05f ? $"{st.Brightness:0} / 255（暗いので {st.Gain:0.0} 倍に明るく補正中）" : $"{st.Brightness:0} / 255";
+            GUILayout.Label("顔の明るさ: " + light, _small);
+            GUILayout.Label($"映像のノイズ: {st.Noise:0.0}" + (st.SmoothedRatio > 0.5f ? "（多いので平滑化して認識中）" : ""), _small);
+            string camera = t.SourceKind == FaceSourceKind.Camera ? $" ・ カメラ {t.CameraWidth}×{t.CameraHeight} {t.CameraFps:0} fps" : "";
+            GUILayout.Label($"認識の質: {st.Quality:0.00}（1 が最良）" + camera, _small);
+            if (st.LostRatio > 0.2f) Note("顔を見失うことが多いようです。顔全体が画面に入っているか、明るさが足りているか確認してください。");
+            else if (st.Brightness >= 0f && st.Brightness < 45f) Note("顔が暗く映っています。顔の正面から照らすと安定します。");
+            else if (!float.IsNaN(st.Jitter) && st.Jitter > 15f) Note("顔の点が揺れています。部屋を明るくするか、カメラに少し近づくと安定します。");
         }
 
         void MouthTab()

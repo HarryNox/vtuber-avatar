@@ -53,9 +53,11 @@ namespace VTuber.App
             VTuber.Tracking.TrackingTuning.Enhance = Arg("-vtEnhance", legacy ? "0" : "1") == "1";
             VTuber.Tracking.TrackingTuning.BorderAware = Arg("-vtBorder", legacy ? "0" : "1") == "1";
             VTuber.Tracking.TrackingTuning.QualityWeighting = Arg("-vtQuality", legacy ? "0" : "1") == "1";
+            VTuber.Tracking.TrackingTuning.EyePitchModel = Arg("-vtEyeModel", legacy ? "0" : "1") == "1";
             VTuber.Tracking.TrackingTuning.AdaptiveResolution = Arg("-vtAdaptiveWidth", legacy ? "0" : "1") == "1";
             if (Arg("-vtEyeCloseEase") != null) s.eyeCloseEase = ArgF("-vtEyeCloseEase", s.eyeCloseEase);
             Log($"test start realtime={realtime} out={_out}");
+            Log($"settings version={s.version} camera={s.cameraWidth}x{s.cameraHeight} eyeCloseEase={s.eyeCloseEase:0.00}");
             if (Arg("-vtUiShots") == "1") StartCoroutine(Heartbeat());
             string vrm = Arg("-vtVrm");
             if (vrm != null && Arg("-vtUiShots") == "wait")
