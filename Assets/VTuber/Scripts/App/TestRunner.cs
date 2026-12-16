@@ -56,8 +56,16 @@ namespace VTuber.App
             VTuber.Tracking.TrackingTuning.EyePitchModel = Arg("-vtEyeModel", legacy ? "0" : "1") == "1";
             VTuber.Tracking.TrackingTuning.AdaptiveResolution = Arg("-vtAdaptiveWidth", legacy ? "0" : "1") == "1";
             if (Arg("-vtEyeCloseEase") != null) s.eyeCloseEase = ArgF("-vtEyeCloseEase", s.eyeCloseEase);
+            // Upper body tracking can be switched off part by part to compare with the face-only behaviour.
+            if (Arg("-vtUpperBody") != null) s.upperBodyEnabled = Arg("-vtUpperBody") == "1";
+            if (Arg("-vtArms") != null) s.armsEnabled = Arg("-vtArms") == "1";
+            if (Arg("-vtFingers") != null) s.fingersEnabled = Arg("-vtFingers") == "1";
+            if (Arg("-vtArmGain") != null) s.armGain = ArgF("-vtArmGain", s.armGain);
+            VTuber.Tracking.TrackingTuning.BodyDepth3D = Arg("-vtBody3D", "1") == "1";
+            VTuber.Tracking.TrackingTuning.BodyCollision = Arg("-vtBodyCollision", "1") == "1";
             Log($"test start realtime={realtime} out={_out}");
-            Log($"settings version={s.version} camera={s.cameraWidth}x{s.cameraHeight} eyeCloseEase={s.eyeCloseEase:0.00}");
+            Log($"settings version={s.version} camera={s.cameraWidth}x{s.cameraHeight} eyeCloseEase={s.eyeCloseEase:0.00} " +
+                $"body={s.upperBodyEnabled}/{s.armsEnabled}/{s.fingersEnabled} depth3D={VTuber.Tracking.TrackingTuning.BodyDepth3D} collision={VTuber.Tracking.TrackingTuning.BodyCollision} bodyCalibrated={s.calibration.bodyValid}");
             if (Arg("-vtUiShots") == "1") StartCoroutine(Heartbeat());
             string vrm = Arg("-vtVrm");
             if (vrm != null && Arg("-vtUiShots") == "wait")
@@ -78,6 +86,8 @@ namespace VTuber.App
                 while (!load.IsCompleted) yield return null;
                 Log($"vrm loaded={load.Result} title={_app.Avatar.Title} error={_app.Avatar.Error}");
                 Log($"spring joints={_app.Avatar.SpringJointCount} fitted colliders={_app.Avatar.AddedColliders}");
+                var rig = _app.Avatar.Rig;
+                Log($"body rig ready={rig.Ready} shoulder width={rig.ShoulderWidth:0.000} arm length L={rig.Left.ArmLength:0.000} R={rig.Right.ArmLength:0.000} head radius={_app.Avatar.HeadRadius:0.000} upper fraction L={rig.Left.UpperFraction:0.000} R={rig.Right.UpperFraction:0.000}");
             }
 
             float soakMinutes = ArgF("-vtSoakMinutes", 0f);
@@ -129,6 +139,8 @@ namespace VTuber.App
             }
             Log($"frames={frame} duration={Time.time - start:0.00}s");
             Log(_app.Tracker.DescribeStats());
+            Log($"body pass {_app.Tracker.Body.Fps:0.0}fps {_app.Tracker.Body.ProcessMs:0.0}ms, 3D {_app.Tracker.Body.Fps3D:0.0}fps {_app.Tracker.Body.ProcessMs3D:0}ms, " +
+                $"learned upper arm {_app.BodySolver.UpperArmLength:0.00} forearm {_app.BodySolver.ForearmLength:0.00} shoulder widths");
             Finish();
         }
 
@@ -245,7 +257,20 @@ namespace VTuber.App
                            "tracking,head_yaw,head_pitch,head_roll,lean_roll,blinkL,blinkR,brow,look_yaw,look_pitch," +
                            "aa,ih,ou,ee,oh,audio_level,p_a,p_i,p_u,p_e,p_o," +
                            "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside," +
-                           "quality,inside,precision,brightness,gain,noise,smoothed,lm_jitter,eye_px");
+                           "quality,inside,precision,brightness,gain,noise,smoothed,lm_jitter,eye_px," +
+                           "body_found,body_fps,body_ms,body3d_fps,body3d_ms,torso_w,torso_roll,torso_pitch,torso_yaw,shrug,upper_len,fore_len,clearance,ang_speed," +
+                           BodyColumns("L") + "," + BodyColumns("R"));
+        }
+
+        static string BodyColumns(string side)
+        {
+            var c = new StringBuilder();
+            foreach (var n in new[] { "arm_w", "elbow_w", "hand_w", "finger_w", "curl", "spread",
+                         "o_sh_x", "o_sh_y", "o_el_x", "o_el_y", "o_el_seen", "o_wr_x", "o_wr_y", "o_wr_seen", "o_tip_x", "o_tip_y", "o_tip_seen",
+                         "a_el_x", "a_el_y", "a_wr_x", "a_wr_y", "a_tip_x", "a_tip_y", "a_clear" })
+                c.Append(side).Append('_').Append(n).Append(',');
+            c.Length--;
+            return c.ToString();
         }
 
         void WriteRow(int frame)
@@ -271,8 +296,28 @@ namespace VTuber.App
                 .Append(av.SpringDeviation).Append(av.SpringJointsInsideSleeves)
                 .Append(o.Quality).Append(o.Inside).Append(o.Precision).Append(o.Brightness).Append(o.Gain).Append(o.Noise)
                 .Append(o.Smoothed ? 1 : 0).Append(o.LandmarkJitter).Append(o.EyeDistancePixels);
+            var bs = _app.BodySolver;
+            var bp = bs.Pose;
+            var bt = _app.Tracker.Body;
+            var rig = av.Rig;
+            Append(bs.BodyFound ? 1 : 0).Append(bt.Fps).Append(bt.ProcessMs).Append(bt.Fps3D).Append(bt.ProcessMs3D)
+                .Append(bp.TorsoWeight).Append(bp.Roll).Append(bp.Pitch).Append(bp.Yaw).Append(bp.ShrugLeft)
+                .Append(bs.UpperArmLength).Append(bs.ForearmLength).Append(rig.MinClearance < 1e8f ? rig.MinClearance : 9f).Append(rig.MaxAngularSpeed);
+            AppendArm(bp.Left, bs.ObservedLeft, rig.Left);
+            AppendArm(bp.Right, bs.ObservedRight, rig.Right);
             _line.Length--;
             _log.WriteLine(_line.ToString());
+        }
+
+        void AppendArm(VTuber.Avatar.ArmPose p, Vector3[] observed, VTuber.Avatar.BodyRig.Side side)
+        {
+            float curl = 0f, spread = 0f;
+            for (int i = 3; i < 15; i++) curl += p.Curl[i];
+            for (int i = 1; i < 5; i++) spread += Mathf.Abs(p.Spread[i]);
+            Append(p.Weight).Append(p.ElbowWeight).Append(p.HandWeight).Append(p.FingerWeight).Append(curl / 12f).Append(spread / 4f);
+            Append(observed[0].x).Append(observed[0].y);
+            for (int i = 1; i < 4; i++) Append(observed[i].x).Append(observed[i].y).Append(observed[i].z);
+            Append(side.Elbow.x).Append(side.Elbow.y).Append(side.Wrist.x).Append(side.Wrist.y).Append(side.Tip.x).Append(side.Tip.y).Append(side.Clearance);
         }
 
         TestRunner Append(float v)

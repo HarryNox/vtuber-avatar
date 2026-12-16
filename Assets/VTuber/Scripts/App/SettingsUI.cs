@@ -7,7 +7,7 @@ namespace VTuber.App
 {
     public sealed class SettingsUI : MonoBehaviour
     {
-        static readonly string[] Tabs = { "アバター", "トラッキング", "口・マイク", "出力・見た目", "その他" };
+        static readonly string[] Tabs = { "アバター", "トラッキング", "体・手", "口・マイク", "出力・見た目", "その他" };
         static readonly (int w, int h, string label)[] OutputSizes =
         {
             (1920, 1080, "1920×1080"), (1280, 720, "1280×720"), (1080, 1080, "1080×1080"), (1080, 1920, "1080×1920 縦"),
@@ -157,8 +157,9 @@ namespace VTuber.App
                     {
                         case 0: AvatarTab(); break;
                         case 1: TrackingTab(); break;
-                        case 2: MouthTab(); break;
-                        case 3: OutputTab(); break;
+                        case 2: BodyTab(); break;
+                        case 3: MouthTab(); break;
+                        case 4: OutputTab(); break;
                         default: OtherTab(); break;
                     }
                 });
@@ -222,6 +223,10 @@ namespace VTuber.App
                 : _app.Solver.Calibrating ? "キャリブレーション中"
                 : _app.Solver.Tracking ? "顔を追跡中" : "顔が見つかりません";
             string text = $"描画 {_app.RenderFps:0} fps ／ 追跡 {t.TrackingFps:0} fps ({t.ProcessMs:0.0} ms) ／ {face}";
+            var s = _app.Settings;
+            if (s.upperBodyEnabled || s.armsEnabled || s.fingersEnabled)
+                text += $" ／ 体 {t.Body.Fps:0} fps：" + (_app.BodySolver.BodyFound ? "検出中" : "見つかりません");
+            if (!string.IsNullOrEmpty(t.Body.Status)) text += "\n⚠ " + t.Body.Status;
             if (_app.Output.SyphonActive) text += " ／ Syphon: " + _app.Output.SyphonName;
             if (!string.IsNullOrEmpty(t.Status)) text += "\n⚠ " + t.Status;
             if (!string.IsNullOrEmpty(_app.LipSync.Status)) text += "\n⚠ " + _app.LipSync.Status;
@@ -254,6 +259,28 @@ namespace VTuber.App
                     GUI.DrawTexture(new Rect(r.x + x * r.width - 1.5f, r.y + (1f - y) * r.height - 1.5f, 3, 3), _white, ScaleMode.StretchToFill, false, 0, color, 0, 0);
                 }
             }
+            if (_app.Settings.showBodyPoints) DrawBodyPoints(r, mirror);
+        }
+
+        static readonly int[] ArmJoints = { (int)BodyJoint.LeftShoulder, (int)BodyJoint.RightShoulder, (int)BodyJoint.LeftElbow, (int)BodyJoint.RightElbow, (int)BodyJoint.LeftWrist, (int)BodyJoint.RightWrist };
+
+        // Shoulders, elbows and wrists (blue) and the hand points (yellow) that the body pass found.
+        void DrawBodyPoints(Rect r, bool mirror)
+        {
+            var o = _app.BodySolver.Last;
+            if (o.Width <= 0) return;
+            void Dot(Vector3 p, float size, Color c)
+            {
+                if (p.z < 0.3f) return;
+                float x = p.x / o.Width, y = p.y / o.Height;
+                if (mirror) x = 1f - x;
+                GUI.DrawTexture(new Rect(r.x + x * r.width - size * 0.5f, r.y + (1f - y) * r.height - size * 0.5f, size, size), _white, ScaleMode.StretchToFill, false, 0, c, 0, 0);
+            }
+            if (o.Found)
+                foreach (int j in ArmJoints) Dot(o.Joints[j], 6f, new Color(0.3f, 0.7f, 1f, 0.95f));
+            foreach (var hand in o.Hands)
+                if (hand.Valid)
+                    foreach (var p in hand.Points) Dot(p, 3f, new Color(1f, 0.85f, 0.2f, 0.95f));
         }
 
         void AvatarTab()
@@ -318,6 +345,7 @@ namespace VTuber.App
             {
                 s.calibration = new Calibration();
                 _app.Solver.ResetAdaptation(s.calibration);
+                _app.BodySolver.ResetReference(s.calibration);
                 _app.ShowNotice("キャリブレーションを初期値に戻しました");
             }
             GUILayout.EndHorizontal();
@@ -366,6 +394,58 @@ namespace VTuber.App
             else if (st.Brightness >= 0f && st.Brightness < 45f) Note("顔が暗く映っています。顔の正面から照らすと安定します。");
             else if (!float.IsNaN(st.Jitter) && st.Jitter > 15f) Note("顔の点が揺れています。部屋を明るくするか、カメラに少し近づくと安定します。");
         }
+
+        void BodyTab()
+        {
+            var s = _app.Settings;
+            var t = _app.Tracker.Body;
+            var b = _app.BodySolver;
+            var pose = b.Pose;
+            Section("追跡する部分");
+            s.upperBodyEnabled = GUILayout.Toggle(s.upperBodyEnabled, " 上半身（体の傾き・前かがみ・ひねり・肩をすくめる）");
+            s.armsEnabled = GUILayout.Toggle(s.armsEnabled, " 腕（肩・肘・手首）");
+            s.fingersEnabled = GUILayout.Toggle(s.fingersEnabled, " 手指（手の向き・指の曲げと開き）");
+            Note("胸から上がカメラに映っていれば上半身が動きます。腕と手は映っているときだけ動き、画面から外れると待機ポーズ（「アバター」タブの腕の下げ具合・肘の曲げ具合）になめらかに戻ります。");
+
+            Section("感度となめらかさ");
+            s.upperBodyGain = Slider("上半身の感度", s.upperBodyGain, 0f, 2f);
+            s.armGain = Slider("腕の動きの大きさ", s.armGain, 0.5f, 1.5f);
+            s.fingerGain = Slider("指の曲げの感度", s.fingerGain, 0f, 1.5f);
+            s.bodySmoothing = Slider("体と腕のなめらかさ", s.bodySmoothing, 0f, 1f);
+            s.handSmoothing = Slider("手指のなめらかさ", s.handSmoothing, 0f, 1f);
+            Note("なめらかさを上げると細かい揺れが減り、下げると反応が速くなります。体の正面（肩の高さと傾き）は「トラッキング」タブの「正面を登録」で顔と一緒に登録されます。");
+            s.showBodyPoints = GUILayout.Toggle(s.showBodyPoints, " カメラ映像に肩・肘・手首（青）と手の点（黄）を表示");
+
+            Section("状態");
+            bool any = s.upperBodyEnabled || s.armsEnabled || s.fingersEnabled;
+            if (!any)
+            {
+                Note("上半身・腕・手指の追跡はすべてオフです（顔だけで動いています）。");
+                return;
+            }
+            string depth = t.Fps3D > 0.1f ? $" ・ 奥行きの推定 {t.Fps3D:0.0} 回/秒" : "";
+            GUILayout.Label($"体の認識 {t.Fps:0} fps ・ 処理 {t.ProcessMs:0.0} ms" + depth, _small);
+            GUILayout.Label("体（両肩）: " + (b.BodyFound ? "検出中" : "見つかりません"), _small);
+            if (s.armsEnabled)
+            {
+                GUILayout.Label("左腕: " + ArmState(pose.Left) + "　右腕: " + ArmState(pose.Right), _small);
+                Meter("左腕", pose.Left.Weight);
+                Meter("右腕", pose.Right.Weight);
+            }
+            if (s.fingersEnabled)
+            {
+                GUILayout.Label("左手: " + (pose.Left.FingerWeight > 0.5f ? "検出中" : "なし") + "　右手: " + (pose.Right.FingerWeight > 0.5f ? "検出中" : "なし"), _small);
+                Meter("左手", pose.Left.FingerWeight);
+                Meter("右手", pose.Right.FingerWeight);
+            }
+            if (s.upperBodyEnabled)
+                GUILayout.Label($"体の傾き {pose.Roll:0}° ・ 前かがみ {pose.Pitch:0}° ・ ひねり {pose.Yaw:0}° ・ 肩 {pose.ShrugLeft * 100f:0}", _small);
+            Note("左右はアバターから見た向きです（ミラーの設定に従います）。");
+            if (!b.BodyFound) Note("両肩が映るようにカメラの向きか距離を調整してください（胸から上が入る構図がおすすめです）。");
+        }
+
+        static string ArmState(VTuber.Avatar.ArmPose p) =>
+            p.Weight > 0.5f ? (p.ElbowWeight > 0.5f ? "追跡中" : "追跡中（肘は推定）") : p.Weight > 0.01f ? "切り替え中" : "待機ポーズ";
 
         void MouthTab()
         {

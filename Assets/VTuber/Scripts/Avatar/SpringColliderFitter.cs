@@ -82,6 +82,28 @@ namespace VTuber.Avatar
             return result;
         }
 
+        // A sphere around the head mesh (face and the hair skinned to the head), in the head bone's local space.
+        public static bool MeasureHead(Vrm10Instance instance, out Vector3 center, out float radius)
+        {
+            center = Vector3.zero;
+            radius = 0f;
+            if (!instance.TryGetBoneTransform(HumanBodyBones.Head, out var head) || head == null) return false;
+            var points = new List<Vector3>();
+            CollectLocal(instance.GetComponentsInChildren<SkinnedMeshRenderer>(true), head, points);
+            if (points.Count < 48) return false;
+            var values = new List<float>();
+            for (int axis = 0; axis < 3; axis++)
+            {
+                values.Clear();
+                foreach (var p in points) values.Add(p[axis]);
+                center[axis] = (Quantile(values, 0.05f) + Quantile(values, 0.95f)) * 0.5f;
+            }
+            values.Clear();
+            foreach (var p in points) values.Add((p - center).magnitude);
+            radius = Mathf.Clamp(Quantile(values, 0.8f), 0.05f, 0.2f);
+            return true;
+        }
+
         // Rest-pose positions, in the bone's local space, of the vertices mainly skinned to the bone.
         static void CollectLocal(SkinnedMeshRenderer[] renderers, Transform bone, List<Vector3> points)
         {

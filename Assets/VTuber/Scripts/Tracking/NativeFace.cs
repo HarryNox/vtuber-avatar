@@ -21,6 +21,12 @@ namespace VTuber.Tracking
         [DllImport(Lib)] public static extern void VT_BeginLatencyCriticalActivity();
         [DllImport(Lib)] public static extern int VT_MicrophoneAuthStatus();
         [DllImport(Lib)] public static extern void VT_RequestCameraAndMicrophone();
+        [DllImport(Lib)] public static extern int VT_BodyOutputSize();
+        [DllImport(Lib)] public static extern unsafe int VT_ProcessBody(byte* rgba, int width, int height, int flipRows, int flags, float* output, int outputCapacity);
+        [DllImport(Lib)] public static extern int VT_Body3DOutputSize();
+        [DllImport(Lib)] public static extern int VT_Body3DAvailable();
+        [DllImport(Lib)] public static extern unsafe int VT_ProcessBody3D(byte* rgba, int width, int height, int flipRows, float* output, int outputCapacity);
+        [DllImport(Lib)] public static extern void VT_ResetBody();
         [DllImport(Lib)] static extern int VT_OpenFileDialog(byte[] title, byte[] extensions, byte[] outPath, int outCapacity);
 
         public static string OpenFileDialog(string title, string extensions)

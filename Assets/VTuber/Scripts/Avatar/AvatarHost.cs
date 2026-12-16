@@ -134,6 +134,7 @@ namespace VTuber.Avatar
             _springJoints.Clear();
             _springRest.Clear();
             _sleeves = null;
+            Rig.Clear();
             _availableExpressions.Clear();
             Destroy(go);
             Resources.UnloadUnusedAssets();
@@ -203,6 +204,10 @@ namespace VTuber.Avatar
 
             FindBrowShapes(go);
             SetupSprings(instance);
+            SpringColliderFitter.MeasureHead(instance, out var headCenter, out var headRadius);
+            HeadRadius = headRadius;
+            Transform RealBone(HumanBodyBones b) => instance.TryGetBoneTransform(b, out var t) ? t : null;
+            Rig.Setup(go.transform, Bone, RealBone, _sleeves, headCenter, headRadius);
             Array.Clear(_emotionWeights, 0, _emotionWeights.Length);
             _loadedTime = Time.time;
         }
@@ -213,6 +218,8 @@ namespace VTuber.Avatar
         List<SpringColliderFitter.Capsule> _sleeves;
 
         public int AddedColliders { get; private set; }
+        public BodyRig Rig { get; } = new BodyRig();
+        public float HeadRadius { get; private set; }
 
         void SetupSprings(Vrm10Instance instance)
         {
@@ -268,7 +275,7 @@ namespace VTuber.Avatar
             _useSurprisedForBrow = _browUp.Count == 0 && _availableExpressions.Contains(ExpressionKey.Surprised);
         }
 
-        public void Apply(in AvatarPose pose, AppSettings s, float time, float dt)
+        public void Apply(in AvatarPose pose, BodyPose body, AppSettings s, float time, float dt)
         {
             if (Instance == null) return;
             var runtime = Instance.Runtime;
@@ -286,9 +293,12 @@ namespace VTuber.Avatar
             float roll = pose.HeadRoll + n3 * 1.0f * headNoise;
 
             float follow = Mathf.Clamp01(s.bodyFollow);
-            float bodyYaw = yaw * follow + n1 * 1.2f * idle;
-            float bodyRoll = roll * follow * 0.5f + pose.LeanRoll + n3 * 0.6f * idle;
-            float bodyPitch = pitch * follow * 0.25f + pose.LeanPitch;
+            // With the shoulders tracked, their measured tilt and lean replace the estimate from the face position, and
+            // the torso follows the head less (the measured posture already contains most of it).
+            float bw = body != null ? body.TorsoWeight : 0f;
+            float bodyYaw = yaw * follow * (1f - 0.5f * bw) + (body != null ? body.Yaw * bw : 0f) + n1 * 1.2f * idle;
+            float bodyRoll = roll * follow * 0.5f * (1f - 0.6f * bw) + Mathf.Lerp(pose.LeanRoll, body != null ? body.Roll : 0f, bw) + n3 * 0.6f * idle;
+            float bodyPitch = pitch * follow * 0.25f + Mathf.Lerp(pose.LeanPitch, body != null ? body.Pitch : 0f, bw);
 
             bool hasUpperChest = _upperChest != null;
             bool hasChest = _chest != null;
@@ -314,8 +324,10 @@ namespace VTuber.Avatar
             }
 
             float shoulderLift = breathIn * 1.4f;
-            if (_leftShoulder != null) _leftShoulder.localRotation = Quaternion.AngleAxis(-shoulderLift, Vector3.forward);
-            if (_rightShoulder != null) _rightShoulder.localRotation = Quaternion.AngleAxis(shoulderLift, Vector3.forward);
+            float shrugL = body != null ? ShrugDegrees(_leftShoulder, _leftUpperArm, body.ShrugLeft) * bw : 0f;
+            float shrugR = body != null ? ShrugDegrees(_rightShoulder, _rightUpperArm, body.ShrugRight) * bw : 0f;
+            if (_leftShoulder != null) _leftShoulder.localRotation = Quaternion.AngleAxis(-(shoulderLift + shrugL), Vector3.forward);
+            if (_rightShoulder != null) _rightShoulder.localRotation = Quaternion.AngleAxis(shoulderLift + shrugR, Vector3.forward);
 
             float arm = s.armAngle - shoulderLift + n2 * 0.8f * idle;
             float forward = 9f + breath * 0.6f;
@@ -332,6 +344,8 @@ namespace VTuber.Avatar
                 else
                     bone.localRotation = Quaternion.AngleAxis(side * (segment == 0 ? 12f : segment == 1 ? 18f : 12f), Vector3.forward);
             }
+
+            if (body != null) Rig.Apply(body, s, dt);
 
             float emotionRate = EmotionBlendSeconds > 0f ? dt / EmotionBlendSeconds : 1f;
             for (int i = 0; i < EmotionKeys.Length; i++)
@@ -375,6 +389,16 @@ namespace VTuber.Avatar
 
             foreach (var (r, index, scale) in _browUp) r.SetBlendShapeWeight(index, browUp * scale * 100f);
             foreach (var (r, index, scale) in _browDown) r.SetBlendShapeWeight(index, browDown * scale * 100f);
+        }
+
+        // Clavicle rotation that lifts the shoulder joint by the tracked shrug (shoulder widths of the person).
+        float ShrugDegrees(Transform shoulder, Transform upperArm, float shrug)
+        {
+            if (shoulder == null || upperArm == null || Mathf.Abs(shrug) < 1e-4f) return 0f;
+            float clavicle = Vector3.Distance(shoulder.position, upperArm.position);
+            if (clavicle < 1e-3f) return 0f;
+            float rise = shrug * Rig.ShoulderWidth * 0.8f;
+            return Mathf.Asin(Mathf.Clamp(rise / clavicle, -0.35f, 0.6f)) * Mathf.Rad2Deg;
         }
 
         static void SetRotation(Transform t, float pitch, float yaw, float roll)

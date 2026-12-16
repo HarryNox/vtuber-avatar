@@ -276,6 +276,225 @@ int VT_Process(const uint8_t *rgba, int width, int height, int flipRows, float *
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Upper body and hands. Runs on its own worker thread (with its own Vision handler), in parallel with the face pass.
+//
+// VT_ProcessBody output (floats):
+//  0 1 when a body was found, 1 processing time (ms), 2 image width, 3 image height, 4 number of hands, 5 brightness gain used
+//  6-7 reserved
+//  8.. 19 body joints x (x, y, confidence), pixels with y from the bottom, in VTBodyJoint order
+//  then 2 hands x (1 when valid, chirality (-1 left, 1 right, 0 unknown), confidence, 21 x (x, y, confidence))
+// VT_ProcessBody3D output: 0 found, 1 ms, 2 body height (m), 3 1 when the height was measured,
+//  4.. 17 joints x (x, y, z) in metres relative to the root (x = the person's left, y up, z towards the camera)
+#define VT_BODY_HEADER 8
+#define VT_BODY_JOINTS 19
+#define VT_HAND_POINTS 21
+#define VT_HAND_STRIDE (3 + VT_HAND_POINTS * 3)
+#define VT_BODY3D_JOINTS 17
+
+int VT_BodyOutputSize(void) { return VT_BODY_HEADER + VT_BODY_JOINTS * 3 + 2 * VT_HAND_STRIDE; }
+int VT_Body3DOutputSize(void) { return 4 + VT_BODY3D_JOINTS * 3; }
+
+typedef struct {
+    VNSequenceRequestHandler *handler;
+    uint8_t *buffer;
+    size_t size;
+    uint8_t lut[256];
+    float lutGain;
+} BodyPass;
+
+static BodyPass sBody2D, sBody3D;
+static VNDetectHumanBodyPoseRequest *sBodyRequest;
+static VNDetectHumanHandPoseRequest *sHandRequest;
+static id sBody3DRequest;
+
+// Copies the RGBA frame into a new BGRA pixel buffer, brightened like the face pass (the face pass owns the gain).
+static CVPixelBufferRef MakeBodyPixelBuffer(BodyPass *pass, const uint8_t *rgba, int width, int height, int flipRows, float *gainOut) {
+    size_t rowBytes = (size_t)width * 4;
+    float gain = sOptions[VT_OptEnhance] > 0 ? sGain : 1.f;
+    BOOL enhance = gain > 1.05f;
+    if (enhance && fabsf(gain - pass->lutGain) >= 0.01f) {
+        pass->lutGain = gain;
+        for (int i = 0; i < 256; i++) {
+            float x = i / 255.f * gain;
+            float y = x < 0.8f ? x : 0.8f + 0.2f * (1.f - expf(-(x - 0.8f) / 0.2f));
+            pass->lut[i] = (uint8_t)lrintf(fminf(1.f, y) * 255.f);
+        }
+    }
+    *gainOut = enhance ? gain : 1.f;
+    CVPixelBufferRef pixelBuffer = NULL;
+    NSDictionary *attrs = @{ (id)kCVPixelBufferIOSurfacePropertiesKey: @{} };
+    if (CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                            (__bridge CFDictionaryRef)attrs, &pixelBuffer) != kCVReturnSuccess) return NULL;
+    CVPixelBufferLockBaseAddress(pixelBuffer, 0);
+    uint8_t *base = CVPixelBufferGetBaseAddress(pixelBuffer);
+    size_t dstRow = CVPixelBufferGetBytesPerRow(pixelBuffer);
+    for (int y = 0; y < height; y++) {
+        const uint8_t *s = rgba + (size_t)(flipRows ? height - 1 - y : y) * rowBytes;
+        uint8_t *d = base + (size_t)y * dstRow;
+        if (enhance) {
+            const uint8_t *lut = pass->lut;
+            for (int x = 0; x < width; x++) { d[0] = lut[s[2]]; d[1] = lut[s[1]]; d[2] = lut[s[0]]; d[3] = 255; s += 4; d += 4; }
+        } else {
+            for (int x = 0; x < width; x++) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255; s += 4; d += 4; }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+    return pixelBuffer;
+}
+
+static void WritePoint(float *dst, VNRecognizedPoint *p, int width, int height) {
+    if (p == nil || p.confidence <= 0) { dst[0] = dst[1] = dst[2] = 0; return; }
+    dst[0] = (float)(p.location.x * width);
+    dst[1] = (float)(p.location.y * height);
+    dst[2] = p.confidence;
+}
+
+// flags: 1 = body joints, 2 = hands
+int VT_ProcessBody(const uint8_t *rgba, int width, int height, int flipRows, int flags, float *out, int outCap) {
+    if (outCap < VT_BodyOutputSize() || width <= 0 || height <= 0) return -1;
+    memset(out, 0, sizeof(float) * VT_BodyOutputSize());
+    @autoreleasepool {
+        CFTimeInterval start = CACurrentMediaTime();
+        if (sBody2D.handler == nil) {
+            sBody2D.handler = [[VNSequenceRequestHandler alloc] init];
+            sBody2D.lutGain = -1.f;
+            sBodyRequest = [[VNDetectHumanBodyPoseRequest alloc] init];
+            sHandRequest = [[VNDetectHumanHandPoseRequest alloc] init];
+            sHandRequest.maximumHandCount = 2;
+        }
+        float gain = 1.f;
+        CVPixelBufferRef pixelBuffer = MakeBodyPixelBuffer(&sBody2D, rgba, width, height, flipRows, &gain);
+        if (pixelBuffer == NULL) return -2;
+        out[2] = width; out[3] = height; out[5] = gain;
+        NSError *error = nil;
+        int found = 0;
+        if (flags & 1) {
+            static VNHumanBodyPoseObservationJointName names[VT_BODY_JOINTS];
+            static BOOL namesReady;
+            if (!namesReady) {
+                VNHumanBodyPoseObservationJointName n[VT_BODY_JOINTS] = {
+                    VNHumanBodyPoseObservationJointNameNose, VNHumanBodyPoseObservationJointNameLeftEye, VNHumanBodyPoseObservationJointNameRightEye,
+                    VNHumanBodyPoseObservationJointNameLeftEar, VNHumanBodyPoseObservationJointNameRightEar, VNHumanBodyPoseObservationJointNameNeck,
+                    VNHumanBodyPoseObservationJointNameLeftShoulder, VNHumanBodyPoseObservationJointNameRightShoulder,
+                    VNHumanBodyPoseObservationJointNameLeftElbow, VNHumanBodyPoseObservationJointNameRightElbow,
+                    VNHumanBodyPoseObservationJointNameLeftWrist, VNHumanBodyPoseObservationJointNameRightWrist,
+                    VNHumanBodyPoseObservationJointNameRoot, VNHumanBodyPoseObservationJointNameLeftHip, VNHumanBodyPoseObservationJointNameRightHip,
+                    VNHumanBodyPoseObservationJointNameLeftKnee, VNHumanBodyPoseObservationJointNameRightKnee,
+                    VNHumanBodyPoseObservationJointNameLeftAnkle, VNHumanBodyPoseObservationJointNameRightAnkle };
+                for (int i = 0; i < VT_BODY_JOINTS; i++) names[i] = n[i];
+                namesReady = YES;
+            }
+            if ([sBody2D.handler performRequests:@[sBodyRequest] onCVPixelBuffer:pixelBuffer error:&error]) {
+                // Several people: keep the one whose shoulders are widest (the person in front of the camera).
+                VNHumanBodyPoseObservation *best = nil;
+                float bestWidth = -1;
+                for (VNHumanBodyPoseObservation *o in sBodyRequest.results) {
+                    VNRecognizedPoint *l = [o recognizedPointForJointName:VNHumanBodyPoseObservationJointNameLeftShoulder error:nil];
+                    VNRecognizedPoint *r = [o recognizedPointForJointName:VNHumanBodyPoseObservationJointNameRightShoulder error:nil];
+                    float w = (l.confidence > 0.1f && r.confidence > 0.1f) ? (float)hypot((l.location.x - r.location.x) * width, (l.location.y - r.location.y) * height) : 0;
+                    if (best == nil || w > bestWidth) { best = o; bestWidth = w; }
+                }
+                if (best != nil) {
+                    found = 1;
+                    for (int i = 0; i < VT_BODY_JOINTS; i++)
+                        WritePoint(out + VT_BODY_HEADER + i * 3, [best recognizedPointForJointName:names[i] error:nil], width, height);
+                }
+            }
+        }
+        out[0] = found;
+        if (flags & 2) {
+            static VNHumanHandPoseObservationJointName handNames[VT_HAND_POINTS];
+            static BOOL handReady;
+            if (!handReady) {
+                VNHumanHandPoseObservationJointName n[VT_HAND_POINTS] = {
+                    VNHumanHandPoseObservationJointNameWrist,
+                    VNHumanHandPoseObservationJointNameThumbCMC, VNHumanHandPoseObservationJointNameThumbMP, VNHumanHandPoseObservationJointNameThumbIP, VNHumanHandPoseObservationJointNameThumbTip,
+                    VNHumanHandPoseObservationJointNameIndexMCP, VNHumanHandPoseObservationJointNameIndexPIP, VNHumanHandPoseObservationJointNameIndexDIP, VNHumanHandPoseObservationJointNameIndexTip,
+                    VNHumanHandPoseObservationJointNameMiddleMCP, VNHumanHandPoseObservationJointNameMiddlePIP, VNHumanHandPoseObservationJointNameMiddleDIP, VNHumanHandPoseObservationJointNameMiddleTip,
+                    VNHumanHandPoseObservationJointNameRingMCP, VNHumanHandPoseObservationJointNameRingPIP, VNHumanHandPoseObservationJointNameRingDIP, VNHumanHandPoseObservationJointNameRingTip,
+                    VNHumanHandPoseObservationJointNameLittleMCP, VNHumanHandPoseObservationJointNameLittlePIP, VNHumanHandPoseObservationJointNameLittleDIP, VNHumanHandPoseObservationJointNameLittleTip };
+                for (int i = 0; i < VT_HAND_POINTS; i++) handNames[i] = n[i];
+                handReady = YES;
+            }
+            if ([sBody2D.handler performRequests:@[sHandRequest] onCVPixelBuffer:pixelBuffer error:&error]) {
+                int count = 0;
+                for (VNHumanHandPoseObservation *h in sHandRequest.results) {
+                    if (count >= 2) break;
+                    float *dst = out + VT_BODY_HEADER + VT_BODY_JOINTS * 3 + count * VT_HAND_STRIDE;
+                    dst[0] = 1;
+                    dst[1] = h.chirality == VNChiralityLeft ? -1 : h.chirality == VNChiralityRight ? 1 : 0;
+                    dst[2] = h.confidence;
+                    for (int i = 0; i < VT_HAND_POINTS; i++)
+                        WritePoint(dst + 3 + i * 3, [h recognizedPointForJointName:handNames[i] error:nil], width, height);
+                    count++;
+                }
+                out[4] = count;
+            }
+        }
+        CVPixelBufferRelease(pixelBuffer);
+        out[1] = (float)((CACurrentMediaTime() - start) * 1000.0);
+        return found;
+    }
+}
+
+int VT_Body3DAvailable(void) {
+    if (@available(macOS 14.0, *)) return 1;
+    return 0;
+}
+
+int VT_ProcessBody3D(const uint8_t *rgba, int width, int height, int flipRows, float *out, int outCap) {
+    if (outCap < VT_Body3DOutputSize() || width <= 0 || height <= 0) return -1;
+    memset(out, 0, sizeof(float) * VT_Body3DOutputSize());
+    if (@available(macOS 14.0, *)) {
+        @autoreleasepool {
+            CFTimeInterval start = CACurrentMediaTime();
+            if (sBody3D.handler == nil) {
+                sBody3D.handler = [[VNSequenceRequestHandler alloc] init];
+                sBody3D.lutGain = -1.f;
+                sBody3DRequest = [[VNDetectHumanBodyPose3DRequest alloc] initWithCompletionHandler:nil];
+            }
+            float gain = 1.f;
+            CVPixelBufferRef pixelBuffer = MakeBodyPixelBuffer(&sBody3D, rgba, width, height, flipRows, &gain);
+            if (pixelBuffer == NULL) return -2;
+            VNDetectHumanBodyPose3DRequest *request = sBody3DRequest;
+            NSError *error = nil;
+            int found = 0;
+            if ([sBody3D.handler performRequests:@[request] onCVPixelBuffer:pixelBuffer error:&error] && request.results.count > 0) {
+                VNHumanBodyPose3DObservation *o = request.results[0];
+                VNHumanBodyPose3DObservationJointName names[VT_BODY3D_JOINTS] = {
+                    VNHumanBodyPose3DObservationJointNameTopHead, VNHumanBodyPose3DObservationJointNameCenterHead, VNHumanBodyPose3DObservationJointNameCenterShoulder,
+                    VNHumanBodyPose3DObservationJointNameLeftShoulder, VNHumanBodyPose3DObservationJointNameRightShoulder,
+                    VNHumanBodyPose3DObservationJointNameLeftElbow, VNHumanBodyPose3DObservationJointNameRightElbow,
+                    VNHumanBodyPose3DObservationJointNameLeftWrist, VNHumanBodyPose3DObservationJointNameRightWrist,
+                    VNHumanBodyPose3DObservationJointNameSpine, VNHumanBodyPose3DObservationJointNameRoot,
+                    VNHumanBodyPose3DObservationJointNameLeftHip, VNHumanBodyPose3DObservationJointNameRightHip,
+                    VNHumanBodyPose3DObservationJointNameLeftKnee, VNHumanBodyPose3DObservationJointNameRightKnee,
+                    VNHumanBodyPose3DObservationJointNameLeftAnkle, VNHumanBodyPose3DObservationJointNameRightAnkle };
+                found = 1;
+                out[2] = o.bodyHeight;
+                out[3] = o.heightEstimation == VNHumanBodyPose3DObservationHeightEstimationMeasured ? 1 : 0;
+                for (int i = 0; i < VT_BODY3D_JOINTS; i++) {
+                    VNHumanBodyRecognizedPoint3D *p = [o recognizedPointForJointName:names[i] error:nil];
+                    if (p == nil) continue;
+                    simd_float4 c = p.position.columns[3];
+                    out[4 + i * 3] = c.x; out[5 + i * 3] = c.y; out[6 + i * 3] = c.z;
+                }
+            }
+            out[0] = found;
+            CVPixelBufferRelease(pixelBuffer);
+            out[1] = (float)((CACurrentMediaTime() - start) * 1000.0);
+            return found;
+        }
+    }
+    return 0;
+}
+
+void VT_ResetBody(void) {
+    if (sBody2D.handler != nil) sBody2D.handler = [[VNSequenceRequestHandler alloc] init];
+    if (sBody3D.handler != nil) sBody3D.handler = [[VNSequenceRequestHandler alloc] init];
+}
+
 static int AuthStatus(AVMediaType type) {
     switch ([AVCaptureDevice authorizationStatusForMediaType:type]) {
         case AVAuthorizationStatusAuthorized: return 1;

@@ -35,6 +35,7 @@ namespace VTuber.Tracking
             _ => null,
         };
         public VideoPlayer Video => _video;
+        public BodyTracker Body { get; } = new BodyTracker();
         public bool VideoFinished { get; private set; }
         public bool VideoFollowsGameTime { get; set; }
         public bool Synchronous { get; set; }
@@ -95,6 +96,7 @@ namespace VTuber.Tracking
             _running = true;
             _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "FaceTracker" };
             _worker.Start();
+            Body.Start();
             Application.wantsToQuit += ReleaseVideoBeforeQuit;
         }
 
@@ -122,6 +124,7 @@ namespace VTuber.Tracking
             _signal.Set();
             _worker?.Join(500);
             _worker = null;
+            Body.Stop();
             StopSource();
         }
 
@@ -237,6 +240,7 @@ namespace VTuber.Tracking
             _analysisWidth = AnalysisWidth;
             _smallFaceFrames = _largeFaceFrames = 0;
             _statsWindow.Clear();
+            Body.Reset();
             _newFrame = false;
             lock (_pixelLock) _readyValid = false;
             SourceKind = FaceSourceKind.None;
@@ -282,6 +286,8 @@ namespace VTuber.Tracking
                 Status = "";
             UpdateCameraHealth();
             UpdateStats();
+            Body.Synchronous = Synchronous;
+            Body.Update(Time.unscaledDeltaTime);
 
             if (_video != null && VideoFollowsGameTime && _video.isPlaying)
                 _video.externalReferenceTime += Time.deltaTime;
@@ -338,6 +344,7 @@ namespace VTuber.Tracking
                     _processed.Reset();
                     _signal.Set();
                     _processed.WaitOne(2000);
+                    Body.WaitSynchronous();
                 }
             }
             else
@@ -367,6 +374,8 @@ namespace VTuber.Tracking
                 _readyTime = _requestTime;
                 _readyValid = true;
             }
+            // The body pass works on the same picture.
+            Body.Submit(data, _requestWidth, _requestHeight, _requestTime);
             return true;
         }
 

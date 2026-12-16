@@ -18,12 +18,16 @@ namespace VTuber.App
         public float mouthWidth = 0.8f;
         public float gazeX, gazeY;
         public float faceX = 0.5f, faceY = 0.5f, faceScale = 0.1f;
+        // Neutral upper body: shoulder width and midpoint (fractions of the picture width), shoulder line angle (degrees),
+        // eye line height above the shoulders (shoulder widths).
+        public bool bodyValid;
+        public float shoulderWidth = 0.3f, shoulderX = 0.5f, shoulderRoll, neckHeight = 0.55f;
     }
 
     [Serializable]
     public sealed class AppSettings
     {
-        public const int CurrentVersion = 2;
+        public const int CurrentVersion = 3;
         public int version = CurrentVersion;
         public string vrmPath = "";
 
@@ -60,6 +64,17 @@ namespace VTuber.App
         public float idleMotion = 1f;
         public float armAngle = 84f;
         public float elbowBend = 28f;
+
+        // Upper body, arm and hand tracking (version 3).
+        public bool upperBodyEnabled = true;
+        public bool armsEnabled = true;
+        public bool fingersEnabled = true;
+        public float upperBodyGain = 1f;
+        public float armGain = 1f;
+        public float fingerGain = 1f;
+        public float bodySmoothing = 0.5f;
+        public float handSmoothing = 0.5f;
+        public bool showBodyPoints = true;
 
         public int outputWidth = 1920;
         public int outputHeight = 1080;
@@ -117,6 +132,13 @@ namespace VTuber.App
             {
                 cameraWidth = 1280;
                 cameraHeight = 720;
+            }
+            // Version 3 adds upper body, arm and hand tracking. Older files have none of these fields, so the defaults above
+            // are already in place; the body calibration starts empty and is learned (or taken with the next C press).
+            if (version < 3)
+            {
+                upperBodyEnabled = armsEnabled = fingersEnabled = true;
+                calibration.bodyValid = false;
             }
             version = CurrentVersion;
         }

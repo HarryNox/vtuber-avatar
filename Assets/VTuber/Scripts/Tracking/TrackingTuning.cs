@@ -15,6 +15,11 @@ namespace VTuber.Tracking
         // Eye openness corrected for head pitch as measured (head down = wider-looking eyes), instead of the old guess.
         public static bool EyePitchModel = true;
 
+        // Use the (slow) 3D body pose as a depth hint for the elbows and wrists and for the torso twist.
+        public static bool BodyDepth3D = true;
+        // Push the hands and elbows out of the torso and head.
+        public static bool BodyCollision = true;
+
         public static void ApplyNative()
         {
             NativeFace.VT_SetOption((int)FaceOption.Enhance, Enhance ? 1f : 0f);

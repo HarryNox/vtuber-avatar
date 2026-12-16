@@ -18,6 +18,7 @@ namespace VTuber.App
         public AppSettings Settings { get; private set; }
         public FaceTracker Tracker { get; private set; }
         public FaceSolver Solver { get; } = new FaceSolver();
+        public BodySolver BodySolver { get; } = new BodySolver();
         public LipSync LipSync { get; private set; }
         public AvatarHost Avatar { get; private set; }
         public OutputRenderer Output { get; private set; }
@@ -29,6 +30,9 @@ namespace VTuber.App
         public string SettingsPath { get; private set; }
 
         int _observationSequence = -1;
+        int _bodySequence = -1, _body3DSequence = -1;
+        readonly BodyObservation _bodyObservation = new BodyObservation();
+        readonly Body3DObservation _body3DObservation = new Body3DObservation();
         float _saveTimer = -1f;
         float _stableTracking;
         float _noticeTimer;
@@ -78,6 +82,7 @@ namespace VTuber.App
         {
             ApplySettings();
             Solver.ResetAdaptation(Settings.calibration);
+            BodySolver.ResetReference(Settings.calibration);
             if (TestMode) return;
 
             try { NativeFace.VT_RequestCameraAndMicrophone(); }
@@ -120,8 +125,12 @@ namespace VTuber.App
                 return;
             }
             if (!automatic) ShowNotice("キャリブレーション中… 正面を向いて自然な表情でいてください", 1.5f);
+            // The neutral upper body (shoulder width, height and tilt) is taken over the same moment as the face.
+            BodySolver.StartCalibration(null);
             Solver.StartCalibration(c =>
             {
+                if (c != null) BodySolver.FinishCalibration(c);
+                else BodySolver.FinishCalibration(new Calibration());
                 if (c == null)
                 {
                     ShowNotice("キャリブレーションに失敗しました（顔が安定して映っていません）", 4f);
@@ -168,6 +177,7 @@ namespace VTuber.App
             if (Tracker.TryGetLatest(ref _observationSequence, out var observation))
                 Solver.Observe(observation, Settings, dt);
             var pose = Solver.Update(Settings, dt, Time.time);
+            UpdateBody(pose, dt);
             LipSync.Mix(Settings, Solver.CameraMouthOpen, Solver.CameraMouthWide, dt);
             pose.Aa = LipSync.Aa;
             pose.Ih = LipSync.Ih;
@@ -193,10 +203,25 @@ namespace VTuber.App
             if (!TestMode) HandleHotkeys();
         }
 
+        void UpdateBody(in AvatarPose pose, float dt)
+        {
+            var body = Tracker.Body;
+            bool any = Settings.upperBodyEnabled || Settings.armsEnabled || Settings.fingersEnabled;
+            body.BodyEnabled = any;
+            body.HandsEnabled = Settings.armsEnabled || Settings.fingersEnabled;
+            body.Depth3DEnabled = TrackingTuning.BodyDepth3D && (Settings.armsEnabled || Settings.upperBodyEnabled);
+            if (body.TryGetLatest(ref _bodySequence, _bodyObservation))
+                BodySolver.Observe(_bodyObservation, Settings, pose.HeadPitch);
+            if (body.TryGetLatest3D(ref _body3DSequence, _body3DObservation))
+                BodySolver.Observe3D(_body3DObservation, Settings);
+            double now = Tracker.Synchronous ? Time.timeAsDouble : Time.unscaledTimeAsDouble;
+            BodySolver.Update(Settings, dt, now);
+        }
+
         void LateUpdate()
         {
             Output.UpdateFraming(Settings);
-            Avatar.Apply(Pose, Settings, Time.time, Time.deltaTime);
+            Avatar.Apply(Pose, BodySolver.Pose, Settings, Time.time, Time.deltaTime);
             Output.Render();
         }
 
