@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.wrangler/
+# scripts/fetch-assets.mjs が取得・複製するもの
+public/models/*.task
+public/avatars/*.vrm
+public/wasm/
+# 検証の素材と出力（私物のモデルや人物の動画を誤って入れないため）
+*.vrm
+*.vroid
+*.mp4
+*.webm
+*.ogv
+*.mjpeg
+*.y4m
+*.wav
+verify-out/
