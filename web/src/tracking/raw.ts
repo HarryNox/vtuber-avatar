@@ -11,6 +11,8 @@ export interface EngineInit {
   wasm: Blob;
   models: { face?: Blob; pose?: Blob; hand?: Blob };
   delegate: 'GPU' | 'CPU';
+  /** 用意ができたことにする前に、空の画像を 1 回認識して、GPU のシェーダーを作っておく。 */
+  warm: boolean;
 }
 
 export interface FrameOptions {

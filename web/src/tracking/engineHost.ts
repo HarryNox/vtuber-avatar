@@ -3,7 +3,8 @@ import { createEngine, type Engine } from './engine';
 import { Patience } from './patience';
 import type { EngineResult, EngineRole, FrameOptions, FromWorker, PoseModel, ToWorker } from './raw';
 
-const INIT_TIMEOUT = 60_000;
+/** 準備には GPU のシェーダーの作成も含む。保存が無い初回は、速い PC でも 10 秒前後かかる。 */
+const INIT_TIMEOUT = 180_000;
 const MAX_ERRORS = 10;
 
 /** 認識エンジン 1 つ。ふだんはワーカーで動かし、使えない環境では画面側で動かす。 */
@@ -22,9 +23,21 @@ export class EngineHost {
 
   private constructor(readonly role: EngineRole) {}
 
+  /** ワーカーの CPU で動かす。GPU の準備を待つ間のつなぎに使う（シェーダーを作らないので、すぐに動く）。 */
+  static async createOnCpu(role: EngineRole, pose: PoseModel, base: string): Promise<EngineHost> {
+    const host = new EngineHost(role);
+    try {
+      await host.startWorker({ type: 'init', init: { ...await engineInit(role, pose, base, true), delegate: 'CPU' } });
+      return host;
+    } catch (e) {
+      host.close();
+      throw e;
+    }
+  }
+
   static async create(role: EngineRole, pose: PoseModel, base: string, options: { forceMain: boolean; cpu: string }): Promise<EngineHost> {
     const host = new EngineHost(role);
-    if (!options.forceMain && typeof Worker !== 'undefined' && workerCanRender()) {
+    if (!options.forceMain && canUseWorker()) {
       try {
         const init = await engineInit(role, pose, base, true);
         if (options.cpu.includes(role)) init.delegate = 'CPU';
@@ -142,8 +155,8 @@ export class EngineHost {
 }
 
 /** MediaPipe はワーカーの中で WebGL2 を使う。 */
-function workerCanRender(): boolean {
-  if (typeof OffscreenCanvas === 'undefined') return false;
+export function canUseWorker(): boolean {
+  if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return false;
   try {
     const gl = new OffscreenCanvas(1, 1).getContext('webgl2');
     gl?.getExtension('WEBGL_lose_context')?.loseContext();

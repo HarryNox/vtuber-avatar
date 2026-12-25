@@ -27,8 +27,9 @@ try {
   new Ui(app, container, obs);
   if (params.has('debug')) exposeState(app);
   app.run();
-  void app.loadInitialAvatar();
+  const avatarReady = app.loadInitialAvatar();
   if (obs) void app.startCamera().then(() => app.updateMic());
+  else void app.preload(avatarReady);
   window.addEventListener('pagehide', () => app.save());
 } catch (e) {
   console.error(e);

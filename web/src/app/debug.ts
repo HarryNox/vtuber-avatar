@@ -13,7 +13,7 @@ export function exposeState(app: App): void {
       mic: { active: app.mic.active, problem: app.mic.problem, suspended: app.mic.suspended, level: app.lipSync.analyzer.level,
         vowels: Array.from(app.lipSync.analyzer.probabilities) },
       view: { zoom: app.settings.viewZoom, height: app.settings.viewHeight, x: app.settings.viewOffsetX },
-      engine: app.engineState, level: app.governor.level,
+      engine: app.engineState, onCpu: app.onCpu, prepared: app.prepared, level: app.governor.level,
       fps: { render: app.renderRate.fps, face: app.faceRate.fps, body: app.bodyRate.fps }, ms: { face: app.lastFace?.processMs ?? 0, body: app.bodyMs },
       stats: app.stats.summarize(), tracking: app.face.tracking, lost: app.face.lostSeconds, bodyFound: app.body.bodyFound,
       raw: app.face.last, pose: { ...app.pose }, torso: { weight: p.torsoWeight, roll: p.roll, pitch: p.pitch, yaw: p.yaw, shrug: p.shrug },

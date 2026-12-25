@@ -6,11 +6,11 @@ import type { AvatarPose } from '../avatar/pose';
 import { SAMPLES } from '../avatar/samples';
 import { Stage } from '../avatar/stage';
 import { deleteVrm, loadStoredVrm, saveVrm } from '../avatar/vrmStore';
-import { readWithProgress, setProgressHandler } from '../tracking/assets';
+import { prefetch, readWithProgress, setProgressHandler } from '../tracking/assets';
 import { observeBody } from '../tracking/bodyObservation';
 import { BodySolver } from '../tracking/bodySolver';
 import { Camera } from '../tracking/camera';
-import { EngineHost } from '../tracking/engineHost';
+import { EngineHost, canUseWorker } from '../tracking/engineHost';
 import { observeFace } from '../tracking/faceObservation';
 import { FaceSolver } from '../tracking/faceSolver';
 import { clamp } from '../tracking/math';
@@ -33,6 +33,8 @@ export interface LoadState {
   problem: VrmProblem | null;
 }
 
+/** 開始を押してから、CPU でのつなぎを用意し始めるまで（ミリ秒）。 */
+const BRIDGE_DELAY = 500;
 const MAX_BODY_FAILURES = 2;
 const MAX_FACE_FAILURES = 2;
 
@@ -83,6 +85,12 @@ export class App {
   private faceHost: EngineHost | null = null;
   private bodyHost: EngineHost | null = null;
   private bodyModel: PoseModel | null = null;
+  /** GPU の準備を待つ間だけ使う、CPU の認識。 */
+  private faceBridge: EngineHost | null = null;
+  private bridging = false;
+  private preparing = false;
+  /** 開始を押されたか。 */
+  started = false;
   private bodyLoading = false;
   private bodyFailures = 0;
   private faceFailures = 0;
@@ -182,8 +190,11 @@ export class App {
 
   async startCamera(): Promise<void> {
     // カメラの許可を待つ間に、認識の準備を先に進めておく。
+    this.started = true;
     this.faceFailures = 0;
+    this.bodyFailures = 0;
     void this.prepareEngines();
+    void this.bridge();
     const s = this.settings;
     if (await this.camera.start(s.cameraId, s.cameraHeight)) {
       this.stable = 0;
@@ -207,55 +218,127 @@ export class App {
 
   // ---- 認識
 
+  /** 顔も体も、本来の認識の準備が済んだか。 */
+  get prepared(): boolean {
+    return this.faceHost !== null && this.faceBridge === null && (!this.bodyWanted || this.bodyModel !== null);
+  }
+
+  /** GPU の準備を待つ間、CPU で認識しているか。 */
+  get onCpu(): boolean {
+    return this.faceBridge !== null || (this.bodyHost !== null && this.bodyModel === null);
+  }
+
   /** 認識を始めたが、最初の結果がまだ出ていない（GPU の準備をしている）。 */
   get warmingUp(): boolean {
     return this.engineState === 'ready' && this.camera.active && this.lastFace === null;
   }
 
+  /**
+   * 開始を押される前に、認識の準備を進めておく。初めて開いたブラウザでは GPU のシェーダーの作成に 20 秒ほどかかるため。
+   * GPU は描画と共用なので、アバターが表示されてから始める。
+   */
+  async preload(avatarReady: Promise<void>): Promise<void> {
+    const saveData = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true;
+    if (saveData || this.options.forceMain || !canUseWorker()) return;
+    // ここでの失敗は知らせない。開始を押したときにやり直す。
+    prefetch(this.bodyWanted ? this.profile.pose : null, this.base).catch(() => undefined);
+    await avatarReady;
+    await new Promise((r) => setTimeout(r, 300));
+    await this.prepareEngines();
+  }
+
+  private createFace(): Promise<EngineHost> {
+    return EngineHost.create('face', 'full', this.base, this.options);
+  }
+
   private async prepareEngines(): Promise<void> {
-    if (this.engineState === 'loading' || this.engineState === 'ready') return;
-    this.engineState = 'loading';
+    if (this.preparing || (this.faceHost && this.faceHost !== this.faceBridge)) return;
+    this.preparing = true;
     this.bodyFailures = 0;
+    if (!this.faceHost) this.engineState = 'loading';
     this.onChange();
-    const create = (): Promise<EngineHost> => EngineHost.create('face', 'full', this.base, this.options);
     try {
       // 通信の途切れなど一時的な失敗もあるので、一度だけ自動でやり直す。
-      const [host] = await Promise.all([create().catch((e: unknown) => {
+      this.useFace(await this.createFace().catch((e: unknown) => {
         console.warn('認識の準備をやり直します:', e);
-        return create();
-      }), this.prepareBody()]);
-      host.onResult = (r) => {
-        this.receiveFace(r as FaceRaw);
-        this.submitFace();
-      };
-      this.faceHost = host;
-      this.engineState = 'ready';
+        return this.createFace();
+      }));
     } catch (e) {
-      console.error(e);
-      this.engineState = 'failed';
-      this.onNotice('engineFailed');
+      console.warn('認識の準備に失敗しました:', e);
+      if (this.faceHost) this.faceBridge = null; // つなぎが動いているなら、そのまま使い続ける。
+      else if (this.started) {
+        this.engineState = 'failed';
+        this.onNotice('engineFailed');
+      } else this.engineState = 'idle';
     }
+    this.preparing = false;
     this.onChange();
+    // 同時に準備すると GPU を取り合って顔が遅れるので、体と手は顔のあとにする。
+    if (this.engineState === 'ready') await this.prepareBody();
+  }
+
+  private useFace(host: EngineHost): void {
+    host.onResult = (r) => {
+      this.receiveFace(r as FaceRaw);
+      this.submitFace();
+    };
+    this.faceHost?.close();
+    this.faceHost = host;
+    this.faceBridge = null;
+    this.engineState = 'ready';
+  }
+
+  private useBody(host: EngineHost, model: PoseModel | null): void {
+    host.onResult = (r) => {
+      this.receiveBody(r as BodyRaw);
+      this.submitBody();
+    };
+    this.bodyHost?.close();
+    this.bodyHost = host;
+    this.bodyModel = model;
+  }
+
+  /** GPU の準備が終わる前に開始されたら、終わるまで CPU で認識する。 */
+  private async bridge(): Promise<void> {
+    // 前にも開いたことのあるブラウザでは、準備はすぐ終わる。
+    await new Promise((r) => setTimeout(r, BRIDGE_DELAY));
+    if (this.bridging || this.options.forceMain || !canUseWorker()) return;
+    this.bridging = true;
+    try {
+      if (this.preparing && !this.faceHost) {
+        const host = await EngineHost.createOnCpu('face', 'full', this.base);
+        if (this.faceHost || !this.preparing) host.close();
+        else {
+          this.useFace(host);
+          this.faceBridge = host;
+          this.onChange();
+        }
+      }
+      // 体と手は CPU では重いので、余裕のある端末だけにする。
+      const needed = (): boolean => this.bodyWanted && !this.bodyHost && (this.preparing || this.bodyLoading);
+      if (needed() && this.governor.level === 0) {
+        const host = await EngineHost.createOnCpu('body', this.profile.pose, this.base);
+        if (needed()) this.useBody(host, null);
+        else host.close();
+      }
+    } catch (e) {
+      console.warn('CPU での認識を始められません。GPU の準備を待ちます:', e);
+    } finally {
+      this.bridging = false;
+    }
   }
 
   /** 体と手の認識を用意する。段階が変わって別のモデルが要るときは、新しい方ができてから入れ替える。 */
   private async prepareBody(): Promise<void> {
     const model = this.profile.pose;
-    if (!this.bodyWanted || this.bodyLoading || this.bodyModel === model || this.bodyFailures >= MAX_BODY_FAILURES) return;
+    if (!this.bodyWanted || this.preparing || this.bodyLoading || this.bodyModel === model || this.bodyFailures >= MAX_BODY_FAILURES) return;
     this.bodyLoading = true;
     try {
-      const host = await EngineHost.create('body', model, this.base, this.options);
-      host.onResult = (r) => {
-        this.receiveBody(r as BodyRaw);
-        this.submitBody();
-      };
-      this.bodyHost?.close();
-      this.bodyHost = host;
-      this.bodyModel = model;
+      this.useBody(await EngineHost.create('body', model, this.base, this.options), model);
     } catch (e) {
       // 体が使えなくても顔だけで動けるので、全体は止めない。準備は 1 秒ごとの確認のときにやり直す。
-      console.error(e);
-      if (++this.bodyFailures >= MAX_BODY_FAILURES) this.onNotice('bodyFailed');
+      console.warn('体と手の認識の準備に失敗しました:', e);
+      if (++this.bodyFailures >= MAX_BODY_FAILURES && this.started) this.onNotice('bodyFailed');
     } finally {
       this.bodyLoading = false;
     }
@@ -265,11 +348,14 @@ export class App {
     this.frameTime = time;
     if (this.faceHost?.failure) {
       console.error('顔の認識が止まりました:', this.faceHost.failure);
+      const bridged = this.faceHost === this.faceBridge;
       this.faceHost.close();
-      this.faceHost = null;
-      this.engineState = 'failed';
-      if (++this.faceFailures < MAX_FACE_FAILURES) void this.prepareEngines();
-      else this.onNotice('engineFailed');
+      this.faceHost = this.faceBridge = null;
+      this.engineState = bridged ? 'loading' : 'failed';
+      if (!bridged) {
+        if (++this.faceFailures < MAX_FACE_FAILURES) void this.prepareEngines();
+        else this.onNotice('engineFailed');
+      }
       this.onChange();
     }
     if (this.bodyHost?.failure) {
@@ -425,6 +511,7 @@ export class App {
       if (version !== this.avatarVersion) return false;
       this.avatarLoad.progress = null;
       loaded = await Avatar.load(data, name);
+      await this.stage.prepare(loaded);
       if (version !== this.avatarVersion) {
         loaded.dispose();
         return false;
@@ -487,7 +574,7 @@ export class App {
     this.lastSecond = now;
     for (const r of [this.renderRate, this.faceRate, this.bodyRate]) r.roll(seconds);
     // 裏に回っていた間や準備中の遅さは、端末の性能とは関係ない。
-    if (seconds > 1.6 || document.hidden || this.engineState === 'loading' || this.bodyLoading || this.avatarLoad.busy) return;
+    if (seconds > 1.6 || document.hidden || this.preparing || this.bodyLoading || this.avatarLoad.busy) return;
     const tracking = this.camera.active && this.faceHost !== null;
     const changed = this.governor.sample(this.settings.quality, {
       renderFps: this.renderRate.fps, targetFps: this.profile.maxFps,

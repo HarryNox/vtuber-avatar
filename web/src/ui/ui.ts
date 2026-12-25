@@ -203,7 +203,7 @@ export class Ui {
 
   private renderProgress(): void {
     const { app, t } = this;
-    const avatar = app.avatarLoad.busy, engine = app.engineState === 'loading' || app.warmingUp;
+    const avatar = app.avatarLoad.busy, engine = app.engineState === 'loading' ? app.started || app.engineProgress < 1 : app.warmingUp;
     this.progress.hidden = !avatar && !engine;
     if (this.progress.hidden) return;
     const line = (label: string, ratio: number | null): HTMLElement => h('div', {},

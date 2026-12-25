@@ -311,9 +311,12 @@ const TESTS = {
 
   /** 認識の準備が一度失敗しても、自動でやり直して動く。 */
   async retry(browser) {
-    const p = await open(browser, server.url);
+    // 開いた直後の準備から失敗させるため、通信の細工をしてから開く。
+    const p = await open(browser, 'about:blank', { allow: [], query: '' });
+    await p.context.grantPermissions(['camera', 'microphone'], { origin: new URL(server.url).origin });
     let failed = 0;
     await p.context.route(/face_landmarker|pose_landmarker/, (r) => (failed++ < 4 ? r.abort() : r.continue()));
+    await p.page.goto(`${server.url}?debug=1`);
     await loaded(p);
     await p.page.click(START);
     const s = await ready(p);
@@ -336,6 +339,82 @@ const TESTS = {
     const waiting = await q.page.locator('.progress').isVisible();
     const t = await ready(q);
     check('最初の認識に 20 秒かかっても、待っていることを表示して、そのまま動き出す', t.tracking && waiting && !q.errors.some((e) => e.includes('止まりました')), q.errors.slice(0, 2).join(' | '));
+    await q.context.close();
+  },
+
+  /** 開始を押す前に認識の準備を済ませる。済む前に押されたら、CPU でつないでから GPU に替える。 */
+  async prepare(browser) {
+    const p = await open(browser, server.url);
+    await until('押す前の準備', async () => (await p.read()).prepared, 90_000);
+    check('開始を押す前に、認識の準備が済む', !(await p.read()).camera.active && !(await p.page.locator('.progress').isVisible()));
+    const started = Date.now();
+    await p.page.click(START);
+    await ready(p);
+    check('準備が済んでいれば、開始してすぐ動く', Date.now() - started < 3000, `${Date.now() - started} ms`);
+    noTrouble('先に準備', p);
+    await p.context.close();
+
+    // GPU の準備だけを 12 秒遅らせる。
+    const q = await open(browser, 'about:blank', { allow: [], query: '' });
+    await q.context.grantPermissions(['camera', 'microphone'], { origin: new URL(server.url).origin });
+    await q.context.route(/worker-.*\.js/, async (r) => {
+      const response = await r.fetch();
+      const block = "self.addEventListener('message',(e)=>{if(e.data.type==='init'&&e.data.init.delegate==='GPU'){const t=Date.now();while(Date.now()-t<12000){}}});\n";
+      await r.fulfill({ response, body: block + (await response.text()) });
+    });
+    await q.page.goto(`${server.url}?debug=1`);
+    const from = Date.now();
+    await q.page.click(START);
+    const s = await until('CPU での認識', async () => {
+      const v = await q.read();
+      return v.tracking && v;
+    });
+    const seconds = (Date.now() - from) / 1000;
+    check('準備が済む前に押しても、CPU で先に動き出す', s.onCpu && seconds < 8, `${f(seconds)} 秒`);
+    await until('GPU への切り替え', async () => (await q.read()).prepared, 60_000);
+    const lost = [];
+    for (let i = 0; i < 20; i++) {
+      lost.push((await q.read()).tracking);
+      await sleep(100);
+    }
+    const after = await q.read();
+    check('準備が済むと GPU に替わり、追跡は途切れない', !after.onCpu && after.bodyFound && lost.every(Boolean), `顔 ${f(after.fps.face)} 体と手 ${f(after.fps.body)} fps`);
+    await q.context.close();
+  },
+
+  /** 新しいコマの通知が来なくなっても、追跡が続く。 */
+  async frames(browser) {
+    const p = await open(browser, server.url, { init: 'HTMLVideoElement.prototype.requestVideoFrameCallback = () => 0;' });
+    await loaded(p);
+    await p.page.click(START);
+    await ready(p);
+    await sleep(2500);
+    const s = await p.read();
+    check('コマの通知が来なくても追跡する', s.tracking && s.fps.face > 20, `カメラ ${f(s.camera.fps)} 顔 ${f(s.fps.face)} fps`);
+    await p.context.close();
+
+    // 1 回目に開いたカメラは、最初の数コマだけ届いて止まる。
+    const q = await open(browser, server.url, { init: `(() => {
+      const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      let calls = 0;
+      window.cameraOpened = [];
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        if (!c.video) return original(c);
+        if (++calls > 1) {
+          // 偽のカメラの ID では開けないので、既定のカメラでの開き直しまで含めて結果を残す。
+          return original(c).then((v) => (window.cameraOpened.push('成功'), v), (e) => { window.cameraOpened.push(e.name); throw e; });
+        }
+        const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), g = canvas.getContext('2d');
+        let n = 0;
+        const timer = setInterval(() => { g.fillRect(n, 0, 9, 9); if (++n > 10) clearInterval(timer); }, 33);
+        return canvas.captureStream();
+      };
+    })();` });
+    await loaded(q);
+    await q.page.click(START);
+    const t = await ready(q);
+    const opened = await q.page.evaluate(() => window.cameraOpened);
+    check('カメラの映像が止まっても、開き直して追跡する', t.tracking && opened.filter((v) => v === '成功').length === 1, `開き直し: ${opened.join(' → ')}`);
     await q.context.close();
   },
 

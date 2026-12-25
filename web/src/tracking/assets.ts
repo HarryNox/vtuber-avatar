@@ -76,6 +76,11 @@ function fetchBlob(base: string, path: string): Promise<Blob> {
   return task;
 }
 
+/** 使うファイルを先に取得しておく。 */
+export async function prefetch(pose: PoseModel | null, base: string): Promise<void> {
+  await Promise.all([engineInit('face', 'full', base, true), pose && engineInit('body', pose, base, true)]);
+}
+
 /** エンジンの初期化に必要なものを揃える。inWorker はモジュール形式のワーカーで動かすかどうか。 */
 export async function engineInit(role: EngineRole, pose: PoseModel, base: string, inWorker: boolean): Promise<EngineInit> {
   const name = inWorker ? 'vision_wasm_module_internal' : WebAssembly.validate(SIMD_PROBE) ? 'vision_wasm_internal' : 'vision_wasm_nosimd_internal';
@@ -86,7 +91,7 @@ export async function engineInit(role: EngineRole, pose: PoseModel, base: string
     role === 'body' ? get('models/hand_landmarker.task') : undefined,
   ]);
   return {
-    role, loaderUrl: `${base}wasm/${name}.js`, wasm, delegate: 'GPU',
+    role, loaderUrl: `${base}wasm/${name}.js`, wasm, delegate: 'GPU', warm: inWorker,
     models: role === 'face' ? { face: first } : { pose: first, ...(hand ? { hand } : {}) },
   };
 }

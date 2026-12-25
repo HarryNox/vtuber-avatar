@@ -1,5 +1,6 @@
 import { FaceLandmarker, HandLandmarker, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { ImagePrep } from './imagePrep';
+import { precompileShaders } from './shaderPrep';
 import { POSE_POINTS, type BodyRaw, type EngineInit, type EngineResult, type FaceRaw, type FrameOptions, type HandRaw } from './raw';
 
 type Frame = ImageBitmap | HTMLVideoElement | HTMLImageElement | OffscreenCanvas;
@@ -20,13 +21,28 @@ const bytes = async (blob: Blob | undefined): Promise<Uint8Array> => {
 
 export interface Engine {
   process(frame: Frame, width: number, height: number, time: number, options: FrameOptions): EngineResult;
+  /** 空の画像を 1 回認識する。人が映っていなくても、使うシェーダーはこのときにすべて作られる。 */
+  warmUp(): void;
   close(): void;
+}
+
+function blank(): OffscreenCanvas {
+  const canvas = new OffscreenCanvas(320, 180);
+  canvas.getContext('2d')?.fillRect(0, 0, 320, 180);
+  return canvas;
 }
 
 export async function createEngine(init: EngineInit): Promise<Engine> {
   const wasmUrl = URL.createObjectURL(init.wasm);
   try {
-    return await (init.role === 'face' ? FaceEngine.create(init, wasmUrl) : BodyEngine.create(init, wasmUrl));
+    const create = (): Promise<Engine> => (init.role === 'face' ? FaceEngine.create(init, wasmUrl) : BodyEngine.create(init, wasmUrl));
+    const createWarm = async (): Promise<Engine> => {
+      const engine = await create();
+      engine.warmUp();
+      return engine;
+    };
+    if (init.warm && init.delegate === 'GPU') await precompileShaders(createWarm);
+    return await (init.warm ? createWarm() : create());
   } finally {
     URL.revokeObjectURL(wasmUrl);
   }
@@ -93,6 +109,10 @@ class FaceEngine implements Engine {
       noise: this.prep.noise,
       smoothed: this.prep.smoothing,
     };
+  }
+
+  warmUp(): void {
+    this.task.detectForVideo(blank(), this.clock.next(0));
   }
 
   close(): void {
@@ -168,6 +188,12 @@ class BodyEngine implements Engine {
     }
     result.processMs = performance.now() - start;
     return result;
+  }
+
+  warmUp(): void {
+    const image = blank(), t = this.clock.next(0);
+    this.pose.detectForVideo(image, t).close();
+    this.hands.detectForVideo(image, t);
   }
 
   close(): void {

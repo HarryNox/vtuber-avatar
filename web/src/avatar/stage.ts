@@ -61,6 +61,12 @@ export class Stage {
     this.camera.aspect = width / height;
   }
 
+  /** 表示する前に、アバターのシェーダーを並列で作っておく（作り終わるまで画面が止まるのを防ぐ）。 */
+  async prepare(avatar: Avatar): Promise<void> {
+    if (this.contextLost) return;
+    await this.renderer.compileAsync(avatar.root, this.camera, this.scene).catch((e: unknown) => console.warn('シェーダーを先に作れませんでした:', e));
+  }
+
   render(s: Settings): void {
     if (this.contextLost || this.width === 0) return;
     const head = this.avatar?.headHeight ?? 1.4;
