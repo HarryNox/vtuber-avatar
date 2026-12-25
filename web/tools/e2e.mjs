@@ -229,12 +229,20 @@ const TESTS = {
       await p.context.close();
     }
     const p = await open(browser, server.url, { init: fail('NotAllowedError', 'audio') });
+    // 案内は決まった時間で消えるので、出ていた文と時間を記録しておく。
+    await p.page.evaluate(() => {
+      const shown = (window.shown = {}), notice = document.querySelector('.notice');
+      setInterval(() => {
+        if (notice.matches('.visible')) shown[notice.textContent] = (shown[notice.textContent] ?? 0) + 0.1;
+      }, 100);
+    });
     await p.page.click(START);
-    await ready(p);
-    const text = await p.page.locator('.notice').textContent();
-    const s = await p.read();
-    check('マイク拒否の案内。カメラでは動く', s.mic.problem === 'denied' && text.includes('マイク') && s.tracking, text.slice(0, 40));
+    await until('マイクの案内', () => p.page.evaluate(() => Object.keys(window.shown).some((k) => k.includes('マイク'))), 20_000);
     await shot(p.page, 'mic-denied');
+    await ready(p);
+    await sleep(6500);
+    const s = await p.read(), [text, seconds] = Object.entries(await p.page.evaluate(() => window.shown)).find(([k]) => k.includes('マイク'));
+    check('マイク拒否の案内。カメラでは動く', s.mic.problem === 'denied' && seconds > 4 && s.tracking, `${f(seconds)} 秒表示: ${text.slice(0, 30)}`);
     await p.context.close();
   },
 
