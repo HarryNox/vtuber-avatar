@@ -34,6 +34,7 @@ export interface LoadState {
 }
 
 const MAX_BODY_FAILURES = 2;
+const MAX_FACE_FAILURES = 2;
 
 /** 1 秒ごとに数え直す速さの計測。 */
 class RateMeter {
@@ -84,6 +85,7 @@ export class App {
   private bodyModel: PoseModel | null = null;
   private bodyLoading = false;
   private bodyFailures = 0;
+  private faceFailures = 0;
   private bodyCount = 0;
   /** いちばん新しい映像の時刻。 */
   private frameTime = 0;
@@ -151,6 +153,19 @@ export class App {
     if (this.options.persist && !saveSettings(this.settings)) this.onNotice('storageFailed');
   }
 
+  /** 自動で決めた枠から、拡大や移動をしているか。 */
+  get viewChanged(): boolean {
+    const s = this.settings;
+    return Math.abs(s.viewZoom - 1) > 0.01 || Math.abs(s.viewHeight) > 0.005 || Math.abs(s.viewOffsetX) > 0.005;
+  }
+
+  resetView(): void {
+    const { viewFov, viewZoom, viewHeight, viewOffsetX } = defaultSettings();
+    Object.assign(this.settings, { viewFov, viewZoom, viewHeight, viewOffsetX });
+    this.settingsChanged();
+    this.onChange();
+  }
+
   resetSettings(): void {
     const { avatar, language } = this.settings;
     Object.assign(this.settings, defaultSettings(), { avatar, language });
@@ -167,6 +182,7 @@ export class App {
 
   async startCamera(): Promise<void> {
     // カメラの許可を待つ間に、認識の準備を先に進めておく。
+    this.faceFailures = 0;
     void this.prepareEngines();
     const s = this.settings;
     if (await this.camera.start(s.cameraId, s.cameraHeight)) {
@@ -190,6 +206,11 @@ export class App {
   }
 
   // ---- 認識
+
+  /** 認識を始めたが、最初の結果がまだ出ていない（GPU の準備をしている）。 */
+  get warmingUp(): boolean {
+    return this.engineState === 'ready' && this.camera.active && this.lastFace === null;
+  }
 
   private async prepareEngines(): Promise<void> {
     if (this.engineState === 'loading' || this.engineState === 'ready') return;
@@ -242,14 +263,17 @@ export class App {
 
   private track(time: number): void {
     this.frameTime = time;
-    if (this.faceHost?.failed) {
+    if (this.faceHost?.failure) {
+      console.error('顔の認識が止まりました:', this.faceHost.failure);
       this.faceHost.close();
       this.faceHost = null;
       this.engineState = 'failed';
-      this.onNotice('engineFailed');
+      if (++this.faceFailures < MAX_FACE_FAILURES) void this.prepareEngines();
+      else this.onNotice('engineFailed');
       this.onChange();
     }
-    if (this.bodyHost?.failed) {
+    if (this.bodyHost?.failure) {
+      console.error('体と手の認識が止まりました:', this.bodyHost.failure);
       this.bodyHost.close();
       this.bodyHost = null;
       this.bodyModel = null;

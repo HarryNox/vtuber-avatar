@@ -1,7 +1,8 @@
-import { AmbientLight, DirectionalLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import { AmbientLight, DirectionalLight, PerspectiveCamera, Scene, WebGLRenderer } from 'three';
 import type { Settings } from '../app/settings';
-import { DEG, clamp } from '../tracking/math';
+import { DEG } from '../tracking/math';
 import type { Avatar } from './avatar';
+import { frameSubject, type Insets, type Subject } from './framing';
 
 const BACKGROUNDS: Record<Exclude<Settings['background'], 'custom' | 'transparent'>, string> = {
   green: '#00ff00', blue: '#0000ff', magenta: '#ff00ff',
@@ -10,10 +11,15 @@ const BACKGROUNDS: Record<Exclude<Settings['background'], 'custom' | 'transparen
 export const backgroundColor = (s: Settings): string | null =>
   s.background === 'transparent' ? null : s.background === 'custom' ? s.backgroundColor : BACKGROUNDS[s.background];
 
+const DEFAULT_SUBJECT: Subject = { top: 1.62, bottom: 0.9, halfWidth: 0.25 };
+
 /** アバターを描く舞台。背景は常に透明で描き、単色の背景は canvas の後ろに敷く。 */
 export class Stage {
   readonly canvas = document.createElement('canvas');
   contextLost = false;
+  insets: Insets = { top: 0, bottom: 0 };
+  /** 画面の 1 画素（CSS の単位）が、アバターの位置で何 m にあたるか。 */
+  worldPerPixel = 0.001;
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(22, 1, 0.05, 50);
@@ -57,13 +63,12 @@ export class Stage {
 
   render(s: Settings): void {
     if (this.contextLost || this.width === 0) return;
-    const head = this.avatar?.headHeight ?? 1.4, scale = head / 1.4;
-    // 縦長の画面では左右が切れやすいので、肩が入る距離まで離れる。
-    const distance = s.viewDistance * scale * clamp(0.86 / this.camera.aspect, 1, 2.2);
-    const target = new Vector3(s.viewOffsetX * scale, head + s.viewHeight * scale, 0);
+    const head = this.avatar?.headHeight ?? 1.4;
+    const frame = frameSubject(this.avatar?.subject ?? DEFAULT_SUBJECT, this.camera.aspect, this.insets, s);
+    this.worldPerPixel = frame.visibleHeight / this.height;
     this.camera.fov = s.viewFov;
-    this.camera.position.set(target.x, target.y, distance);
-    this.camera.lookAt(target);
+    this.camera.position.set(frame.x, frame.y, frame.distance);
+    this.camera.lookAt(frame.x, frame.y, 0);
     this.camera.updateProjectionMatrix();
     if (this.avatar) this.avatar.root.rotation.y = -s.avatarYaw * DEG;
 

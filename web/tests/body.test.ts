@@ -9,7 +9,7 @@ import { RigModel } from '../src/avatar/rigModel';
 import { observeBody } from '../src/tracking/bodyObservation';
 import { BodySolver } from '../src/tracking/bodySolver';
 import type { HandRaw } from '../src/tracking/raw';
-import { bodyRaw, restSkeleton, type Person } from './helpers';
+import { bodyRaw, gaussian, restSkeleton, type Person } from './helpers';
 
 const FRAME = 1000 / 30;
 const TORSO: Capsule[] = [
@@ -149,6 +149,51 @@ describe('上半身と腕', () => {
     }
     expect(r.solver.pose.left.weight).toBeGreaterThan(0.95);
     expect(r.minClearance).toBeGreaterThan(-0.02);
+  });
+
+  it('奥行きの推定が後ろを指していても、映っている手は体の前に出る', () => {
+    const r = new Runner(), pose = new BodyPose();
+    pose.torsoWeight = 1;
+    for (const [arm, side] of [[pose.left, 1], [pose.right, -1]] as const) {
+      arm.weight = arm.elbowWeight = arm.depthWeight = 1;
+      arm.elbow.set(side * 0.2, -0.95);
+      arm.forearm.set(-side * 0.8, 0.2);
+      arm.wrist.set(-side * 0.25, -0.4);
+      arm.upperDepth = -0.3;
+      arm.foreDepth = -0.6;
+    }
+    for (let i = 0; i < 60; i++) {
+      applyBase(r.model, neutralPose(), pose, r.s, 0, r.rig.shoulderWidth);
+      r.rig.apply(pose, r.s, 1 / 60);
+    }
+    for (const hand of ['leftHand', 'rightHand'] as const) expect(r.model.position(hand).z).toBeGreaterThan(0.1);
+  });
+
+  it('手が体や頭を何度も横切っても、めり込まず、関節の速さの上限も超えない', () => {
+    const random = gaussian(7);
+    const r = new Runner();
+    const pose = new BodyPose();
+    for (let i = 0; i < 6000; i++) {
+      if (i % 20 === 0)
+        for (const [arm, side] of [[pose.left, 1], [pose.right, -1]] as const) {
+          arm.weight = random() > -1 ? 1 : 0;
+          arm.elbowWeight = random() > 0 ? 1 : 0;
+          arm.handWeight = random() > 0 ? 1 : 0;
+          arm.elbow.set(side * (0.2 + 0.5 * random()), -0.5 + 0.5 * random()).clampLength(0, 1);
+          arm.forearm.set(-side * 0.6 + 0.5 * random(), 0.3 + 0.6 * random()).clampLength(0, 1);
+          arm.wrist.set(-side * 0.3 + 0.3 * random(), 0.1 + 0.4 * random()).clampLength(0, 1);
+          arm.handForward.set(random(), random(), random()).normalize();
+          arm.handAcross.set(random(), random(), random()).cross(arm.handForward).normalize();
+        }
+      const face = { ...neutralPose(), headYaw: 40 * Math.sin(i / 17), headPitch: 20 * Math.sin(i / 23), headRoll: 15 * Math.sin(i / 31) };
+      applyBase(r.model, face, pose, r.s, i / 60, r.rig.shoulderWidth);
+      r.rig.apply(pose, r.s, 1 / 60);
+      if (i === 0) continue;
+      r.minClearance = Math.min(r.minClearance, r.rig.minClearance);
+      r.maxSpeed = Math.max(r.maxSpeed, r.rig.maxAngularSpeed);
+    }
+    expect(r.minClearance).toBeGreaterThanOrEqual(0);
+    expect(r.maxSpeed).toBeLessThan(901);
   });
 
   it('体を傾けると胴が同じ側へ傾き、切るとその動きが消える', () => {

@@ -1,6 +1,6 @@
 import { Quaternion, Vector2, Vector3 } from 'three';
 import type { Settings } from '../app/settings';
-import { clamp, clamp01, lerp } from '../tracking/math';
+import { RAD, clamp, clamp01, lerp } from '../tracking/math';
 import type { ArmPose, BodyPose } from './pose';
 import { angleBetween, limitWrist, lookRotation, reject, rotAxis, rotateTowards, slerpUnit, twistAngle } from './quat';
 import type { BoneName, RigModel } from './rigModel';
@@ -9,12 +9,18 @@ import type { BoneName, RigModel } from './rigModel';
 //
 // カメラから分かるのは肘と手首の画像面での位置で、奥行きは骨の長さから求める。手前か奥かは、体の前に手があること、
 // 肘が自然に曲がること、手が胴や頭にめり込まないこと、3D の姿勢の手がかり、前のフレームとのつながりを点数にして選ぶ。
-// そのあと 2 ボーン IK でアバターの骨の長さに合わせ、前腕と手を胴と頭の外へ押し出す。
+// そのあと 2 ボーン IK でアバターの骨の長さに合わせる。表示する姿勢は、体の外にある前のフレームの姿勢から少しずつ動かし、
+// 体に入った分だけを肩・肘・手首で分け合って戻す。1 フレームに入る量は小さいので、腕は跳ばずに体の表面をすべる。
 
 const UPPER_SPEED = 540, LOWER_SPEED = 720, HAND_SPEED = 900, FINGER_SPEED = 1400; // 度/秒
+/** 体から押し出すときは、ふだんの速さの上限のこの倍まで許す。 */
+const PUSH_SPEED = 1.25;
 const SMOOTH_TIME = 0.035;
-const FIX_SPEED = 360;
-const FOREARM_RADIUS = 0.035;
+/** 手の中心と手首を胴と頭の表面から離す距離の、前腕の太さに対する割合。前腕の中心線は、太さの分だけ離す。 */
+const HAND_GAP = 0.6, WRIST_GAP = 0.8;
+/** 押し出すときの、手首と肘の動かしやすさ（肩が 1）。 */
+const HAND_SHARE = 0.6, ELBOW_SHARE = 0.6;
+const MAX_BEND = 150;
 
 /** 骨についたカプセル。a と b は骨のローカル座標。 */
 export interface Capsule {
@@ -45,7 +51,7 @@ export class BodyRig {
   readonly right: ArmRig;
   private shapes: { a: Vector3; b: Vector3; radius: number }[] = [];
 
-  constructor(readonly rig: RigModel, private readonly torso: Capsule[], private readonly head: HeadSphere | null) {
+  constructor(readonly rig: RigModel, private readonly torso: Capsule[], private readonly head: HeadSphere | null, readonly armRadius = 0.03) {
     this.left = new ArmRig(this, true);
     this.right = new ArmRig(this, false);
     this.ready = this.left.valid && this.right.valid;
@@ -78,6 +84,19 @@ export class BodyRig {
       }
     }
     return { distance, normal };
+  }
+
+  /** (x, y) で、胴（と頭）のいちばん手前の面の z。重ならない場所では null。 */
+  front(x: number, y: number, withHead: boolean): number | null {
+    let z: number | null = null;
+    this.shapes.forEach((s, i) => {
+      if (i >= this.torso.length && !withHead) return;
+      const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
+      const t = clamp01(((x - s.a.x) * dx + (y - s.a.y) * dy) / Math.max(1e-6, dx * dx + dy * dy));
+      const h = s.radius ** 2 - (x - s.a.x - dx * t) ** 2 - (y - s.a.y - dy * t) ** 2;
+      if (h > 0) z = Math.max(z ?? -Infinity, lerp(s.a.z, s.b.z, t) + Math.sqrt(h));
+    });
+    return z;
   }
 
   /** 待機ポーズが入った骨格に、追跡した腕と指を重ねる。 */
@@ -145,8 +164,6 @@ class ArmRig {
   private fingersActive = false;
   private lastHinge: Vector3 | null = null;
   private lastZ: { upper: number; fore: number } | null = null;
-  private fixUpper = new Quaternion();
-  private fixHand = new Quaternion();
   private last: [Quaternion, Quaternion, Quaternion] | null = null;
 
   constructor(private readonly body: BodyRig, left: boolean) {
@@ -190,8 +207,9 @@ class ArmRig {
     const rig = this.rig;
     const S = rig.position(this.upper);
     const w = p.weight;
+    const restUpper = rig.local(this.upper)!.clone(), restLower = rig.local(this.lower)!.clone(), restHand = rig.local(this.hand)!.clone();
+    let toUpper = restUpper, toLower = restLower, toHand = restHand;
     if (w > 1e-3) {
-      const restUpper = rig.local(this.upper)!.clone(), restLower = rig.local(this.lower)!.clone(), restHand = rig.local(this.hand)!.clone();
       const { elbow: E, wrist: W } = this.solve(p, s, S, rig.position(this.lower), rig.position(this.hand), collide);
       const u = E.clone().sub(S).normalize(), f = W.clone().sub(E).normalize();
       const n = this.stableHinge(u, f);
@@ -210,27 +228,31 @@ class ArmRig {
       }
       const upperLocal = rig.parentRotation(this.upper).invert().multiply(upperRoot);
 
-      if (!this.active) {
-        this.qUpper.copy(restUpper);
-        this.qLower.copy(restLower);
-        this.qHand.copy(restHand);
-        this.active = true;
-      }
-      this.qUpper = follow(this.qUpper, restUpper.slerp(upperLocal, w), UPPER_SPEED, dt);
-      this.qLower = follow(this.qLower, restLower.slerp(lowerLocal, w), LOWER_SPEED, dt);
-      this.qHand = follow(this.qHand, restHand.clone().slerp(handLocal, w), HAND_SPEED, dt);
-      rig.set(this.upper, this.qUpper);
-      rig.set(this.lower, this.qLower);
-      rig.set(this.hand, this.qHand);
-      // 平滑化や待機ポーズとの混ぜ合わせの途中で体に入ることがあるので、実際に見せる姿勢でも押し出す。
-      if (collide) this.collide(S, dt);
+      toUpper = restUpper.clone().slerp(upperLocal, w);
+      toLower = restLower.clone().slerp(lowerLocal, w);
+      toHand = restHand.clone().slerp(handLocal, w);
     } else {
-      this.active = false;
       this.lastZ = null;
       this.lastHinge = null;
-      this.fixUpper.identity();
-      this.fixHand.identity();
     }
+    if (!this.active) {
+      this.qUpper.copy(restUpper);
+      this.qLower.copy(restLower);
+      this.qHand.copy(restHand);
+      this.active = true;
+    }
+    rig.set(this.upper, follow(this.qUpper, toUpper, UPPER_SPEED, dt));
+    rig.set(this.lower, follow(this.qLower, toLower, LOWER_SPEED, dt));
+    rig.set(this.hand, follow(this.qHand, toHand, HAND_SPEED, dt));
+    if (collide) this.pushOut(S);
+    // 押し出した分も含めて速さを制限する。離す距離には腕の太さの余裕があるので、少し遅れても体には入らない。
+    // 次のフレームは、実際に見せた姿勢から動かす。
+    this.qUpper = limitSpeed(this.qUpper, rig.local(this.upper)!, UPPER_SPEED * PUSH_SPEED, dt);
+    this.qLower = limitSpeed(this.qLower, rig.local(this.lower)!, LOWER_SPEED * PUSH_SPEED, dt);
+    this.qHand = limitSpeed(this.qHand, rig.local(this.hand)!, HAND_SPEED, dt);
+    rig.set(this.upper, this.qUpper);
+    rig.set(this.lower, this.qLower);
+    rig.set(this.hand, this.qHand);
     this.applyFingers(p, dt);
     this.measure(S, dt);
   }
@@ -241,7 +263,7 @@ class ArmRig {
     if (keep.lengthSq() < 1e-6) keep = new Vector3().crossVectors(u, new Vector3(0, 1, 0));
     keep.normalize();
     const n = new Vector3().crossVectors(u, f);
-    const bend = Math.atan2(n.length(), u.dot(f)) * (180 / Math.PI);
+    const bend = Math.atan2(n.length(), u.dot(f)) * RAD;
     const hinge = n.lengthSq() < 1e-8 ? keep : slerpUnit(keep, n.normalize(), clamp01(bend / 15)).normalize();
     this.lastHinge = hinge.clone();
     return hinge;
@@ -282,11 +304,12 @@ class ArmRig {
     }
     if (!collide) return twoBoneIK(S, W, poleTarget, a, b);
 
+    this.bringForward(p, W, poleTarget);
     this.resolve(p, W, poleTarget);
     let out = twoBoneIK(S, W, poleTarget, a, b);
     // IK で肘が胴へ戻ることがあるので、肘の向きを外へ押してもう一度解く。
     const ce = this.body.clearance(out.elbow), cm = this.body.clearance(out.elbow.clone().add(out.wrist).multiplyScalar(0.5));
-    const need = FOREARM_RADIUS * 0.6;
+    const need = this.body.armRadius;
     const worst = ce.distance < cm.distance ? ce : cm;
     if (worst.distance < need)
       out = twoBoneIK(S, out.wrist, out.elbow.clone().addScaledVector(worst.normal, 2 * (need - worst.distance + 0.01)), a, b);
@@ -309,56 +332,70 @@ class ArmRig {
     return score;
   }
 
+  /** カメラに映っている手が体に重なっていれば、手は体の前にある。奥行きの推定が後ろを指していても、手前へ出す。 */
+  private bringForward(p: ArmPose, W: Vector3, pole: Vector3): void {
+    const withHead = p.handWeight > 0.3, gap = this.body.armRadius;
+    for (const t of [1, 0.75, 0.5]) {
+      const q = pole.clone().lerp(W, t);
+      const z = this.body.front(q.x, q.y, withHead);
+      if (z !== null && q.z < z + gap) W.z += (z + gap - q.z) / t;
+    }
+  }
+
   /** 目標の手首と肘を、胴と頭の外へ押し出す（引数を書き換える）。 */
   private resolve(p: ArmPose, W: Vector3, pole: Vector3): void {
     for (let i = 0; i < 3; i++) {
       let dir = W.clone().sub(pole).normalize();
       if (p.handWeight > 1e-3 && p.handForward.lengthSq() > 0.5) dir = slerpUnit(dir, p.handForward.clone().normalize(), p.handWeight);
       const cw = this.body.clearance(W), ch = this.body.clearance(W.clone().addScaledVector(dir, this.handLength * 0.35));
-      const dw = cw.distance - 0.02, dh = ch.distance - 0.025;
+      const gap = this.body.armRadius;
+      const dw = cw.distance - gap, dh = ch.distance - gap;
       if (dw >= 0 && dh >= 0) break;
       if (dw < dh) W.addScaledVector(cw.normal, -dw);
       else W.addScaledVector(ch.normal, -dh);
     }
     const cp = this.body.clearance(pole);
-    if (cp.distance < FOREARM_RADIUS) pole.addScaledVector(cp.normal, FOREARM_RADIUS - cp.distance);
+    const gap = this.body.armRadius;
+    if (cp.distance < gap) pole.addScaledVector(cp.normal, gap - cp.distance);
   }
 
-  /** 体から出す補正は速さを制限して、腕が体の表面をすべるように見せる。深く残っためり込みだけはその場で直す。 */
-  private collide(S: Vector3, dt: number): void {
-    const rig = this.rig;
-    const upper = rig.rotation(this.upper), hand = rig.local(this.hand)!.clone();
-    this.depenetrate(S, 0.004);
-    const needUpper = rig.rotation(this.upper).multiply(upper.clone().invert());
-    const needHand = hand.clone().invert().multiply(rig.local(this.hand)!);
-    const step = dt > 0 ? FIX_SPEED * dt : 360;
-    this.fixUpper = rotateTowards(this.fixUpper, needUpper, step);
-    this.fixHand = rotateTowards(this.fixHand, needHand, step);
-    rig.setRotation(this.upper, this.fixUpper.clone().multiply(upper));
-    rig.set(this.hand, hand.multiply(this.fixHand));
-    this.depenetrate(S, -0.015);
-  }
-
-  /** 手だけが入っていれば手首を返し、腕ごと入っていれば肩から腕を振り出す。 */
-  private depenetrate(S: Vector3, margin: number): void {
-    const rig = this.rig;
-    const lift = Math.max(0.002, margin + 0.002);
-    for (let i = 0; i < 16; i++) {
+  /** いちばん深く入っている点を、関節の動きの合計がいちばん小さくなるように外へ出す。これを、どの点も出るまで繰り返す。 */
+  private pushOut(S: Vector3): void {
+    const rig = this.rig, radius = this.body.armRadius;
+    for (let i = 0; i < 32; i++) {
       const E = rig.position(this.lower), W = rig.position(this.hand);
-      const H = this.handCenter(W);
-      const M = E.add(W).multiplyScalar(0.5);
-      const hm = this.body.clearance(M), hw = this.body.clearance(W), hh = this.body.clearance(H);
-      const arm = hm.distance <= hw.distance ? { point: M, hit: hm } : { point: W, hit: hw };
-      if (arm.hit.distance >= margin && hh.distance >= margin) return;
-      if (arm.hit.distance >= margin) {
-        const target = H.clone().addScaledVector(hh.normal, margin - hh.distance + lift);
-        const fix = new Quaternion().setFromUnitVectors(H.sub(W).normalize(), target.sub(W).normalize());
-        rig.setRotation(this.hand, fix.multiply(rig.rotation(this.hand)));
-        continue;
-      }
-      const moved = arm.point.clone().addScaledVector(arm.hit.normal, margin - arm.hit.distance + lift);
-      const swing = new Quaternion().setFromUnitVectors(arm.point.clone().sub(S).normalize(), moved.sub(S).normalize());
-      rig.setRotation(this.upper, swing.multiply(rig.rotation(this.upper)));
+      let worst: { point: Vector3; normal: Vector3; depth: number; hand: boolean } | null = null;
+      const test = (point: Vector3, gap: number, hand: boolean): void => {
+        const hit = this.body.clearance(point), depth = gap - hit.distance;
+        if (depth > (worst?.depth ?? 0)) worst = { point, normal: hit.normal, depth, hand };
+      };
+      test(E.clone().lerp(W, 0.5), radius, false);
+      test(W, radius * WRIST_GAP, false);
+      test(this.handCenter(W), radius * HAND_GAP, true);
+      const found = worst as { point: Vector3; normal: Vector3; depth: number; hand: boolean } | null;
+      if (!found) return;
+      const { point, normal, depth, hand } = found;
+      // 背中の側へは押し出さない。腕は体の横か前を通る。
+      const n = normal.z < 0 ? new Vector3(normal.x, normal.y, -0.5 * normal.z).normalize() : normal;
+      // 各関節を回したときに、点が法線の向きへ動く量（長さが 1 rad あたりの m）。
+      const shoulder = point.clone().sub(S).cross(n);
+      const u = E.clone().sub(S).normalize(), f = W.clone().sub(E).normalize();
+      const axis = new Vector3().crossVectors(u, f);
+      const bend = Math.atan2(axis.length(), u.dot(f)) * RAD;
+      const elbow = axis.lengthSq() > 1e-6 ? point.clone().sub(E).cross(n).dot(axis.normalize()) : 0;
+      const wrist = hand ? point.clone().sub(W).cross(n) : new Vector3();
+      const sum = shoulder.lengthSq() + ELBOW_SHARE * elbow * elbow + HAND_SHARE * wrist.lengthSq();
+      if (sum < 1e-8) return;
+      const k = Math.min((depth + 5e-4) / sum, 0.35 / Math.sqrt(sum));
+      const turn = (bone: BoneName, v: Vector3, share: number): void => {
+        const angle = v.length() * k * share * RAD;
+        if (angle > 1e-6) rig.setRotation(bone, rotAxis(v.clone().normalize(), angle).multiply(rig.rotation(bone)));
+      };
+      if (hand) turn(this.hand, wrist, HAND_SHARE);
+      // 肘は曲げ伸ばしだけ。逆には反らさない。
+      const flex = clamp(elbow * k * ELBOW_SHARE * RAD, Math.min(0, 2 - bend), Math.max(0, MAX_BEND - bend));
+      if (Math.abs(flex) > 1e-6) rig.setRotation(this.lower, rotAxis(axis, flex).multiply(rig.rotation(this.lower)));
+      turn(this.upper, shoulder, 1);
     }
   }
 
@@ -417,3 +454,6 @@ function follow(current: Quaternion, target: Quaternion, speed: number, dt: numb
   const smoothed = current.clone().slerp(target, 1 - Math.exp(-dt / SMOOTH_TIME));
   return rotateTowards(current, smoothed, speed * dt);
 }
+
+const limitSpeed = (from: Quaternion, to: Quaternion, speed: number, dt: number): Quaternion =>
+  dt > 0 ? rotateTowards(from, to, speed * dt) : to.clone();

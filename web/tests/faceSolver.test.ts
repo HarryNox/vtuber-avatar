@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { defaultSettings, type Calibration, type Settings } from '../src/app/settings';
 import type { FaceObservation } from '../src/tracking/faceObservation';
 import { matrixAngles, observeFace } from '../src/tracking/faceObservation';
-import { FaceSolver, type Occlusion } from '../src/tracking/faceSolver';
+import { FaceSolver, PITCH_SCALE, YAW_SCALE, type Occlusion } from '../src/tracking/faceSolver';
 import { faceObservation, gaussian, std } from './helpers';
 
 const FRAME = 1000 / 30;
@@ -39,13 +39,13 @@ describe('顔の向き', () => {
 
   it('感度 1 で実際と同じ角度になり、ミラーで左右が入れ替わる', () => {
     const r = new Runner();
-    const p = r.run(60, { yaw: 25, pitch: 10, roll: 12 });
+    const p = r.run(60, { yaw: 25 / YAW_SCALE, pitch: 10 / PITCH_SCALE, roll: 12 });
     expect(p.headYaw).toBeCloseTo(25, 0);
     expect(p.headPitch).toBeCloseTo(10, 0);
     expect(p.headRoll).toBeCloseTo(12, 0);
     const s = defaultSettings();
     s.mirror = false;
-    const q = new Runner(s).run(60, { yaw: 25, pitch: 10, roll: 12 });
+    const q = new Runner(s).run(60, { yaw: 25 / YAW_SCALE, pitch: 10 / PITCH_SCALE, roll: 12 });
     expect(q.headYaw).toBeCloseTo(-25, 0);
     expect(q.headPitch).toBeCloseTo(10, 0);
     expect(q.headRoll).toBeCloseTo(-12, 0);

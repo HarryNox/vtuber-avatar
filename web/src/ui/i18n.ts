@@ -59,7 +59,7 @@ const ja = {
 
   secBackground: '背景', backgrounds: ['透過', 'グリーン', 'ブルー', 'マゼンタ', '好きな色'], color: '色',
   backgroundNote: '透過は OBS のブラウザソース用です。ウィンドウキャプチャではグリーンなどの単色にして、OBS でクロマキーをかけます。',
-  secView: '映り方', viewNote: '画面のドラッグで位置、ホイールやピンチで大きさを変えられます。', resetView: '胸から上に戻す', secLight: 'ライト',
+  secView: '映り方', viewNote: '大きさ 1 倍で、顔と上半身がちょうど収まるように自動で合わせます。画面のドラッグで位置、ホイールやピンチで大きさを変えられ、このブラウザに保存されます。', resetView: '表示位置を戻す', secLight: 'ライト',
 
   secObs: 'OBS で使う', obsNote: '今の設定が入った、アバターだけを透過で表示する URL です。OBS の「ブラウザ」ソースに貼ります。ブラウザソースでカメラを使うには、OBS を --enable-media-stream を付けて起動してください。',
   obsVrm: '自分の VRM は URL では渡せません。その場合は、このページを単色の背景にしてウィンドウキャプチャで取り込んでください。',
@@ -67,7 +67,7 @@ const ja = {
   secPerf: '動作の重さ', quality: '画質と認識の細かさ', qualities: ['自動', '高', '中', '低'], fpsLimit: '描画の速さ', level: '今の段階',
   levels: ['最高', '高', '中', '軽量', '最軽量'],
   secDisplay: '表示', showStatus: '左上に状態を表示', language: 'Language / 言語',
-  secKeys: 'キー操作', keys: 'H: 操作の表示／非表示　C: 正面を登録　1〜6: 表情',
+  secKeys: 'キー操作', keys: 'H: 操作の表示／非表示　C: 正面を登録　1〜6: 表情　0: 表示位置を戻す',
   secReset: '設定', resetNote: '設定はこのブラウザに自動で保存されます。', reset: 'すべて初期値に戻す',
   secAbout: 'このサイトについて', source: 'ソースコード（MIT License）', licenses: '使用しているソフトウェアとモデルのライセンス',
 
@@ -132,7 +132,7 @@ const en: Dict = {
 
   secBackground: 'Background', backgrounds: ['Transparent', 'Green', 'Blue', 'Magenta', 'Custom'], color: 'Color',
   backgroundNote: 'Transparent is for an OBS browser source. For window capture use a solid color and a chroma key in OBS.',
-  secView: 'Framing', viewNote: 'Drag the picture to move it; scroll or pinch to zoom.', resetView: 'Reset to bust shot', secLight: 'Light',
+  secView: 'Framing', viewNote: 'At 1× the face and upper body are fitted automatically. Drag to move, scroll or pinch to zoom; your choice is saved in this browser.', resetView: 'Reset framing', secLight: 'Light',
 
   secObs: 'Use with OBS', obsNote: 'A URL with your current settings that shows only the avatar on a transparent background. Paste it into an OBS Browser source. To use the camera there, start OBS with --enable-media-stream.',
   obsVrm: 'Your own VRM cannot travel in a URL. For that, use a solid background here and capture this window.',
@@ -140,7 +140,7 @@ const en: Dict = {
   secPerf: 'Performance', quality: 'Rendering and tracking detail', qualities: ['Auto', 'High', 'Medium', 'Low'], fpsLimit: 'Frame rate', level: 'Current level',
   levels: ['Best', 'High', 'Medium', 'Light', 'Lightest'],
   secDisplay: 'Display', showStatus: 'Show status at top left', language: 'Language / 言語',
-  secKeys: 'Keys', keys: 'H: show/hide controls   C: set front   1–6: expression',
+  secKeys: 'Keys', keys: 'H: show/hide controls   C: set front   1–6: expression   0: reset framing',
   secReset: 'Settings', resetNote: 'Settings are saved automatically in this browser.', reset: 'Reset everything',
   secAbout: 'About', source: 'Source code (MIT License)', licenses: 'Licenses of the software and models used',
 
@@ -160,7 +160,7 @@ export const RANGE_LABELS: Record<RangeKey, readonly [string, string]> = {
   breathing: ['呼吸の大きさ', 'Breathing'], idleMotion: ['自然な揺れ', 'Idle motion'], armAngle: ['腕の下げ具合', 'Arm angle'], elbowBend: ['肘の曲げ具合', 'Elbow bend'],
   upperBodyGain: ['上半身の感度', 'Upper body gain'], armGain: ['腕の動きの大きさ', 'Arm movement size'], fingerGain: ['指の曲げの感度', 'Finger gain'],
   bodySmoothing: ['体と腕のなめらかさ', 'Body smoothing'], handSmoothing: ['手指のなめらかさ', 'Hand smoothing'],
-  viewFov: ['画角', 'Field of view'], viewDistance: ['ズーム（距離）', 'Distance'], viewHeight: ['上下の位置', 'Vertical'], viewOffsetX: ['左右の位置', 'Horizontal'],
+  viewFov: ['画角', 'Field of view'], viewZoom: ['大きさ', 'Zoom'], viewHeight: ['上下の位置', 'Vertical'], viewOffsetX: ['左右の位置', 'Horizontal'],
   avatarYaw: ['体の向き', 'Facing'], lightIntensity: ['明るさ', 'Intensity'], lightYaw: ['光の向き（左右）', 'Direction (side)'],
   lightPitch: ['光の向き（上下）', 'Direction (height)'], ambient: ['環境光', 'Ambient'], rimLight: ['逆光', 'Rim light'],
 };

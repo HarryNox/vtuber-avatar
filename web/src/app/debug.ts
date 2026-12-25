@@ -12,6 +12,7 @@ export function exposeState(app: App): void {
       camera: { active: app.camera.active, problem: app.camera.problem, fps: app.camera.fps, width: app.camera.video.videoWidth, height: app.camera.video.videoHeight },
       mic: { active: app.mic.active, problem: app.mic.problem, suspended: app.mic.suspended, level: app.lipSync.analyzer.level,
         vowels: Array.from(app.lipSync.analyzer.probabilities) },
+      view: { zoom: app.settings.viewZoom, height: app.settings.viewHeight, x: app.settings.viewOffsetX },
       engine: app.engineState, level: app.governor.level,
       fps: { render: app.renderRate.fps, face: app.faceRate.fps, body: app.bodyRate.fps }, ms: { face: app.lastFace?.processMs ?? 0, body: app.bodyMs },
       stats: app.stats.summarize(), tracking: app.face.tracking, lost: app.face.lostSeconds, bodyFound: app.body.bodyFound,

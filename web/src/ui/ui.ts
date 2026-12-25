@@ -10,6 +10,8 @@ import { Panel } from './panel';
 import { Preview } from './preview';
 
 const LIVE_INTERVAL = 0.12;
+/** ボタンが画面の下いっぱいに並ぶ幅。style.css の条件と同じ。 */
+const NARROW = window.matchMedia('(max-width: 760px), (orientation: portrait) and (max-width: 1024px)');
 
 export class Ui {
   private readonly root: HTMLElement;
@@ -30,6 +32,7 @@ export class Ui {
   private withMic = true;
   private noticeTimer = 0;
   private liveTimer = 0;
+  private viewChanged = false;
   private lastPanel = '';
   private lastProblem: VrmProblem | null = null;
 
@@ -54,6 +57,7 @@ export class Ui {
     this.bindKeys();
     this.bindDrop();
     this.bindView();
+    new ResizeObserver(() => this.updateInsets()).observe(this.stage);
     this.refresh();
   }
 
@@ -88,7 +92,9 @@ export class Ui {
     this.panel.element.inert = !this.panelOpen;
     this.previewBox.hidden = !app.camera.active || !s.showPreview;
     this.status.hidden = !s.showStatus;
+    this.viewChanged = app.viewChanged;
     this.renderToolbar(t);
+    this.updateInsets();
     this.renderCard(t);
     // パネルは、中身に関わる状態が変わったときだけ作り直す（操作中のスライダーを消さないため）。
     const key = [app.avatar?.title, app.avatarLoad.busy, app.avatarLoad.problem, s.avatar, app.mic.active, app.mic.problem, app.camera.active,
@@ -101,6 +107,14 @@ export class Ui {
     const isNew = problem !== this.lastProblem;
     this.lastProblem = problem;
     if (problem && isNew) this.toast(pick(VRM_PROBLEMS[problem], s.language), 7, true);
+  }
+
+  /** 状態の表示とボタンに隠れない所へアバターを収める。操作を隠しても枠が動かないよう、出ているものとして数える。 */
+  private updateInsets(): void {
+    const height = Math.max(1, this.stage.clientHeight), narrow = NARROW.matches;
+    const top = this.obs || !this.app.settings.showStatus ? 0 : 40;
+    const bottom = this.obs || !narrow || this.root.classList.contains('panel-open') ? 0 : 84;
+    this.app.stage.insets = { top: Math.min(0.15, top / height), bottom: Math.min(0.2, bottom / height) };
   }
 
   private renderToolbar(t: Dict): void {
@@ -117,6 +131,7 @@ export class Ui {
           void app.startCamera();
         }
       }, app.camera.active),
+      ...(app.viewChanged ? [button('fit', 'fit', t.resetView, () => app.resetView())] : []),
       button('calibrate', 'target', t.calibrate, () => app.calibrate()),
       button('hide', 'hide', t.hideUi, () => this.setHidden(true)),
       button('settings', 'gear', t.settings, () => this.togglePanel(), this.panelOpen));
@@ -188,7 +203,7 @@ export class Ui {
 
   private renderProgress(): void {
     const { app, t } = this;
-    const avatar = app.avatarLoad.busy, engine = app.engineState === 'loading';
+    const avatar = app.avatarLoad.busy, engine = app.engineState === 'loading' || app.warmingUp;
     this.progress.hidden = !avatar && !engine;
     if (this.progress.hidden) return;
     const line = (label: string, ratio: number | null): HTMLElement => h('div', {},
@@ -196,7 +211,7 @@ export class Ui {
       h('b', { class: ratio === null ? 'busy' : '' }, h('i', { style: `transform:scaleX(${ratio ?? 1})` })));
     this.progress.replaceChildren(
       ...(avatar ? [line(t.loadingModel, app.avatarLoad.progress)] : []),
-      ...(engine ? [line(t.loadingEngine, app.engineProgress < 1 ? app.engineProgress : null), h('small', {}, t.engineNote)] : []));
+      ...(engine ? [line(t.loadingEngine, app.engineState === 'loading' && app.engineProgress < 1 ? app.engineProgress : null), h('small', {}, t.engineNote)] : []));
   }
 
   private show(key: NoticeKey, detail?: string): void {
@@ -233,6 +248,8 @@ export class Ui {
         return;
       } else if (e.key.toLowerCase() === 'h') {
         this.setHidden(!this.hidden);
+      } else if (e.key === '0') {
+        this.app.resetView();
       } else if (e.key.toLowerCase() === 'c') {
         this.app.calibrate();
       } else if (/^[1-6]$/.test(e.key)) {
@@ -281,10 +298,22 @@ export class Ui {
     const canvas = this.app.stage.canvas, s = this.app.settings;
     const pointers = new Map<number, { x: number; y: number }>();
     let pinch = 0, moved = 0;
-    const set = (key: 'viewDistance' | 'viewHeight' | 'viewOffsetX', value: number): void => {
-      const [min, max] = RANGES[key];
-      s[key] = clamp(value, min, max);
+    const move = (dx: number, dy: number): void => {
+      const [x0, x1] = RANGES.viewOffsetX, [y0, y1] = RANGES.viewHeight, unit = this.app.stage.worldPerPixel;
+      s.viewOffsetX = clamp(s.viewOffsetX - dx * unit, x0, x1);
+      s.viewHeight = clamp(s.viewHeight + dy * unit, y0, y1);
+      changed();
+    };
+    /** 画面の (x, y) に見えている場所を動かさずに、拡大・縮小する。 */
+    const zoom = (factor: number, x: number, y: number): void => {
+      const [min, max] = RANGES.viewZoom, before = s.viewZoom, r = canvas.getBoundingClientRect();
+      s.viewZoom = clamp(before * factor, min, max);
+      const shift = 1 - before / s.viewZoom;
+      move((r.left + r.width / 2 - x) * shift, (r.top + r.height / 2 - y) * shift);
+    };
+    const changed = (): void => {
       this.app.settingsChanged();
+      if (this.app.viewChanged !== this.viewChanged) this.refresh();
     };
     const spread = (): number => {
       const [a, b] = [...pointers.values()];
@@ -304,12 +333,13 @@ export class Ui {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pointers.size === 2) {
         const now = spread();
-        if (pinch > 0 && now > 0) set('viewDistance', (s.viewDistance * pinch) / now);
+        const [a, b] = [...pointers.values()] as [{ x: number; y: number }, { x: number; y: number }];
+        // 2 本の指の中心が動いた分は移動にする（この通知では片方の指だけが動いている）。
+        move(dx / 2, dy / 2);
+        if (pinch > 0 && now > 0) zoom(now / pinch, (a.x + b.x) / 2, (a.y + b.y) / 2);
         pinch = now;
       } else if (moved > 4) {
-        const perPixel = (2 * s.viewDistance * Math.tan((s.viewFov * Math.PI) / 360)) / Math.max(1, canvas.clientHeight);
-        set('viewOffsetX', s.viewOffsetX - dx * perPixel);
-        set('viewHeight', s.viewHeight + dy * perPixel);
+        move(dx, dy);
       }
     });
     const end = (e: PointerEvent): void => {
@@ -321,7 +351,7 @@ export class Ui {
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      set('viewDistance', s.viewDistance * Math.exp(clamp(e.deltaY, -100, 100) * 0.0015));
+      zoom(Math.exp(clamp(e.deltaY, -100, 100) * -0.0015), e.clientX, e.clientY);
     }, { passive: false });
   }
 }

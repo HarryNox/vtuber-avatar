@@ -31,11 +31,11 @@ describe('設定', () => {
 
   it('URL には変えた項目だけを載せ、機器の ID は載せない', () => {
     const s = defaultSettings();
-    s.viewDistance = 2.5;
+    s.viewZoom = 2.5;
     s.cameraId = 'secret';
     const text = decodeURIComponent(encodeSettings(s));
-    expect(JSON.parse(text)).toEqual({ viewDistance: 2.5 });
-    expect(decodeSettings(text).viewDistance).toBe(2.5);
+    expect(JSON.parse(text)).toEqual({ viewZoom: 2.5 });
+    expect(decodeSettings(text).viewZoom).toBe(2.5);
     expect(decodeSettings('{壊れた')).toEqual(defaultSettings());
   });
 });

@@ -1,5 +1,5 @@
 import type { App } from '../app/app';
-import { RANGES, defaultSettings, encodeSettings, type Language, type RangeKey, type Settings } from '../app/settings';
+import { RANGES, encodeSettings, type Language, type RangeKey, type Settings } from '../app/settings';
 import { EMOTIONS } from '../avatar/avatar';
 import { SAMPLES } from '../avatar/samples';
 import { listDevices } from '../tracking/camera';
@@ -12,7 +12,7 @@ type BooleanKey = { [K in keyof Settings]: Settings[K] extends boolean ? K : nev
 
 const UNITS: Partial<Record<RangeKey, [digits: number, unit: string]>> = {
   avatarYaw: [0, '°'], armAngle: [0, '°'], elbowBend: [0, '°'], viewFov: [0, '°'], lightYaw: [0, '°'], lightPitch: [0, '°'],
-  viewDistance: [2, ' m'], viewHeight: [2, ' m'], viewOffsetX: [2, ' m'],
+  viewZoom: [2, ' ×'], viewHeight: [2, ' m'], viewOffsetX: [2, ' m'],
 };
 
 /** 設定パネル。タブを開くたびに中身を作り直し、数値の表示だけを毎回更新する。 */
@@ -284,13 +284,8 @@ export class Panel {
         app.settingsChanged();
         app.onChange();
       }), field, this.note(t.backgroundNote)),
-      this.section(t.secView, this.slider('viewFov'), this.slider('viewDistance'), this.slider('viewHeight'), this.slider('viewOffsetX'), this.note(t.viewNote),
-        this.button(t.resetView, () => {
-          const { viewFov, viewDistance, viewHeight, viewOffsetX } = defaultSettings();
-          Object.assign(s, { viewFov, viewDistance, viewHeight, viewOffsetX });
-          app.settingsChanged();
-          this.render();
-        })),
+      this.section(t.secView, this.slider('viewFov'), this.slider('viewZoom'), this.slider('viewHeight'), this.slider('viewOffsetX'), this.note(t.viewNote),
+        this.button(t.resetView, () => app.resetView())),
       this.section(t.secLight, this.slider('lightIntensity'), this.slider('lightYaw'), this.slider('lightPitch'), this.slider('ambient'), this.slider('rimLight')),
     ];
   }

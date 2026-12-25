@@ -28,9 +28,9 @@ export async function serve(dir) {
   return { url: `http://localhost:${server.address().port}/`, close: () => server.close() };
 }
 
-export function launch({ video, audio, args = [] } = {}) {
+export function launch({ video, audio, args = [], executablePath } = {}) {
   return chromium.launch({
-    channel: 'chrome', headless: true,
+    ...(executablePath ? { executablePath } : { channel: 'chrome' }), headless: true,
     args: ['--use-angle=metal', '--enable-gpu', '--use-fake-device-for-media-stream', ...(video ? [`--use-file-for-fake-video-capture=${video}`] : []),
       ...(audio ? [`--use-file-for-fake-audio-capture=${audio}`] : []), '--autoplay-policy=no-user-gesture-required', ...args],
   });
@@ -66,3 +66,22 @@ export async function until(what, check, timeout = 60_000) {
 }
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 偽のカメラが使えないブラウザのページの中で動かす。カメラの代わりに、画像を描いた canvas の映像を渡す。 */
+export function canvasCamera(data) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280;
+  canvas.height = 720;
+  const c = canvas.getContext('2d'), img = new Image();
+  img.src = data;
+  let t = 0;
+  setInterval(() => {
+    t += 0.05;
+    c.drawImage(img, 20 * Math.sin(t), 0, 1280, 720);
+  }, 33);
+  const media = { getUserMedia: async (o) => {
+    if (!o.video) throw new DOMException('', 'NotFoundError');
+    return canvas.captureStream(30);
+  }, enumerateDevices: async () => [], addEventListener: () => undefined };
+  Object.defineProperty(navigator, 'mediaDevices', { value: media });
+}

@@ -4,6 +4,7 @@ import type { Settings } from '../app/settings';
 import { clamp, clamp01, moveTowards } from '../tracking/math';
 import { BodyRig } from './bodyRig';
 import { addSpringColliders, measureBody } from './colliderFitter';
+import type { Subject } from './framing';
 import { parseVrm } from './loadVrm';
 import type { AvatarPose, BodyPose } from './pose';
 import { applyBase } from './restPose';
@@ -26,6 +27,8 @@ export class Avatar {
   readonly rig: RigModel;
   readonly body: BodyRig;
   readonly headHeight: number;
+  /** 画面に収めたい範囲。 */
+  readonly subject: Subject;
   readonly title: string;
   readonly version: '0' | '1';
   readonly addedColliders: number;
@@ -62,7 +65,12 @@ export class Avatar {
     this.rig = new RigModel(rest);
     this.headHeight = rest.get('head')?.y ?? 1.4;
     const shape = measureBody(vrm, this.root);
-    this.body = new BodyRig(this.rig, shape.torso, shape.head);
+    const shoulder = rest.get('leftUpperArm'), elbow = rest.get('leftLowerArm');
+    const halfWidth = shoulder && elbow ? Math.abs(shoulder.x) + 0.55 * shoulder.distanceTo(elbow) : 0.25;
+    this.subject = { top: this.headHeight + (shape.crown ?? 0.22), bottom: rest.get('hips')?.y ?? this.headHeight - 0.55, halfWidth };
+    const forearms = shape.limbs.filter((l) => /LowerArm/.test(l.bone)).map((l) => l.radius);
+    // 袖の太さまでは離さない。手首に近い所の太さの目安。
+    this.body = new BodyRig(this.rig, shape.torso, shape.head, clamp(Math.min(...forearms, 0.035), 0.02, 0.035));
     this.addedColliders = addSpringColliders(vrm, this.root, shape);
 
     const manager = vrm.expressionManager;

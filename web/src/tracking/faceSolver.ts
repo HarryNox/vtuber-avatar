@@ -13,6 +13,11 @@ export interface Occlusion {
 
 const LOST_DELAY = 0.35;
 const RETURN_SECONDS = 0.9;
+/**
+ * モデルの答える角度を実際の角度に合わせる倍率。顔立ち 6 種とカメラの画角・距離 3 通りの、角度の分かっている映像で測った平均。
+ * モデルは平均的な顔の形に当てはめて角度を出すので、上下は顔立ちによって 1 割ほどずれが残る（感度の設定で合わせられる）。
+ */
+export const YAW_SCALE = 0.935, PITCH_SCALE = 1.18;
 const MAX_ROLL = 55;
 const MAX_YAW = 75;
 const OUTPUT_SMOOTH_TIME = 0.04;
@@ -103,7 +108,7 @@ export class FaceSolver {
     const dt = this.lastTime < 0 ? 1 / 30 : clamp((o.time - this.lastTime) / 1000, 1 / 120, 0.25);
     const fresh = this.lostSeconds > LOST_DELAY;
 
-    const yaw = deltaAngle(c.yaw, o.yaw), pitch = deltaAngle(c.pitch, o.pitch), roll = deltaAngle(c.roll, o.roll);
+    const yaw = deltaAngle(c.yaw, o.yaw) * YAW_SCALE, pitch = deltaAngle(c.pitch, o.pitch) * PITCH_SCALE, roll = deltaAngle(c.roll, o.roll);
     if (Math.abs(roll) > MAX_ROLL || Math.abs(yaw) > MAX_YAW) return;
     if (this.hasValue && !fresh) {
       const jump = Math.max(Math.abs(yaw - this.yaw.value), Math.abs(pitch - this.pitch.value), Math.abs(roll - this.roll.value));
@@ -150,7 +155,7 @@ export class FaceSolver {
 
   private observeEyes(o: FaceObservation, s: Settings, occlusion: Occlusion, dt: number): void {
     // 頭を上下に傾けると、カメラを見続ける目のまぶたの開きも変わる（下を向くと上目づかいで大きく開く）。
-    const comp = 1 / (1 + 0.004 * clamp(this.pitch.value, -25, 25));
+    const comp = 1 / (1 + 0.0034 * clamp(this.pitch.value, -30, 30));
     const l = o.eyeLeft * comp, r = o.eyeRight * comp;
     const trust = o.quality;
     if (occlusion.eyeLeft < 0.5) {
@@ -182,6 +187,9 @@ export class FaceSolver {
       f.minCutoff = lerp(4, 0.5, h);
       f.beta = lerp(0.24, 0.04, h);
     }
+    // 上下は倍率を掛けた分だけ揺れも大きくなるので、止まっているときの平滑化を強め、動いたときの追従を速める。
+    this.pitch.minCutoff *= 0.4;
+    this.pitch.beta *= 1.2;
     const f = clamp01(s.faceSmoothing);
     this.mouth.minCutoff = lerp(9, 2.5, f);
     this.eyeL.minCutoff = this.eyeR.minCutoff = lerp(10, 3.5, f);

@@ -21,6 +21,8 @@ export interface BodyShape {
   limbs: Capsule[];
   torso: Capsule[];
   head: HeadSphere | null;
+  /** 頭の骨から頭のてっぺん（髪を含む）までの高さ。測れなければ null。 */
+  crown: number | null;
 }
 
 const quantile = (values: number[], q: number): number => {
@@ -84,7 +86,7 @@ export function measureBody(vrm: VRM, root: Object3D): BodyShape {
     const bone = vrm.humanoid.getRawBoneNode(name);
     return bone ? root.worldToLocal(bone.getWorldPosition(new Vector3())) : null;
   };
-  const shape: BodyShape = { limbs: [], torso: [], head: null };
+  const shape: BodyShape = { limbs: [], torso: [], head: null, crown: null };
   for (const [bone, child] of LIMBS) {
     const a = at(bone), b = at(child), list = points.get(bone);
     if (!a || !b || !list || list.length < 24) continue;
@@ -113,6 +115,8 @@ export function measureBody(vrm: VRM, root: Object3D): BodyShape {
     };
     const center = new Vector3(mid((p) => p.x), mid((p) => p.y), mid((p) => p.z));
     shape.head = { center, radius: clamp(quantile(head.map((p) => p.distanceTo(center)), 0.8), 0.05, 0.2) };
+    // 長い飾りや耳が付いていても、顔が小さくなりすぎないように上限を設ける。
+    shape.crown = clamp(quantile(head.map((p) => p.y), 0.998), 0.1, 0.42);
   }
   return shape;
 }

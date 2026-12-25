@@ -1,23 +1,22 @@
 import { engineInit } from './assets';
 import { createEngine, type Engine } from './engine';
+import { Patience } from './patience';
 import type { EngineResult, EngineRole, FrameOptions, FromWorker, PoseModel, ToWorker } from './raw';
 
 const INIT_TIMEOUT = 60_000;
-/** この時間だけ返事が無ければ、ワーカーが止まったとみなす。 */
-const STALL_TIMEOUT = 15_000;
 const MAX_ERRORS = 10;
 
 /** 認識エンジン 1 つ。ふだんはワーカーで動かし、使えない環境では画面側で動かす。 */
 export class EngineHost {
   busy = false;
   onWorker = true;
-  /** 止まって使えなくなったか。 */
-  failed = false;
+  /** 止まって使えなくなった理由。動いていれば null。 */
+  failure: string | null = null;
   onResult: (r: EngineResult) => void = () => undefined;
 
   private worker: Worker | null = null;
   private engine: Engine | null = null;
-  private sentAt = 0;
+  private readonly patience = new Patience();
   private errors = 0;
   private closed = false;
 
@@ -70,8 +69,7 @@ export class EngineHost {
         this.busy = false;
         if (this.closed) return;
         if (m.type === 'result') {
-          this.errors = 0;
-          this.onResult(m.result);
+          this.receive(m.result);
         } else if (m.type === 'error') {
           this.countError(m.message);
         }
@@ -79,26 +77,32 @@ export class EngineHost {
       worker.addEventListener('error', (e) => {
         clearTimeout(timer);
         reject(new Error(e.message || 'ワーカーを読み込めません'));
-        if (ready) this.failed = true;
+        if (ready) this.failure = `ワーカーのエラー: ${e.message}`;
       });
       worker.postMessage(message);
     });
   }
 
+  private receive(result: EngineResult): void {
+    this.errors = 0;
+    this.patience.answered(result.role === 'face' ? result.found : result.poseFound && result.hands.length > 0);
+    this.onResult(result);
+  }
+
   private countError(message: string): void {
     if (this.errors++ === 0) console.warn('認識でエラーが起きました:', message);
-    if (this.errors >= MAX_ERRORS) this.failed = true;
+    if (this.errors >= MAX_ERRORS) this.failure = `エラーが ${MAX_ERRORS} 回続きました: ${message}`;
   }
 
   /** 映像を 1 枚送る。まだ前の 1 枚を処理していれば捨てる（古い映像を溜めて遅れるより良い）。 */
   async submit(video: HTMLVideoElement, targetWidth: number, time: number, options: FrameOptions): Promise<void> {
-    if (this.closed || this.failed) return;
+    if (this.closed || this.failure !== null) return;
     if (this.busy) {
-      if (time - this.sentAt > STALL_TIMEOUT) this.failed = true;
+      if (this.patience.expired(time)) this.failure = `${this.patience.waited.toFixed(0)} 秒待っても返事がありません`;
       return;
     }
     this.busy = true;
-    this.sentAt = time;
+    this.patience.sent(time);
     const vw = video.videoWidth, vh = video.videoHeight;
     const scale = Math.min(1, targetWidth / Math.max(vw, vh));
     const width = Math.round(vw * scale), height = Math.round(vh * scale);
@@ -117,9 +121,8 @@ export class EngineHost {
       }
       try {
         const result = this.engine?.process(bitmap, width, height, time, options);
-        this.errors = 0;
         this.busy = false;
-        if (result) this.onResult(result);
+        if (result) this.receive(result);
       } finally {
         bitmap.close();
       }

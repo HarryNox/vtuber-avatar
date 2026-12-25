@@ -85,7 +85,8 @@ export interface Settings {
   targetFps: number;
 
   viewFov: number;
-  viewDistance: number;
+  /** 1 = 顔と上半身が収まる大きさ（自動）。大きいほど拡大。 */
+  viewZoom: number;
   viewHeight: number;
   viewOffsetX: number;
   avatarYaw: number;
@@ -116,7 +117,7 @@ export const defaultSettings = (): Settings => ({
   upperBodyEnabled: true, armsEnabled: true, fingersEnabled: true, upperBodyGain: 1, armGain: 1, fingerGain: 1,
   bodySmoothing: 0.5, handSmoothing: 0.5,
   background: 'transparent', backgroundColor: '#3a4252', targetFps: 60,
-  viewFov: 22, viewDistance: 1.8, viewHeight: -0.03, viewOffsetX: 0, avatarYaw: 0,
+  viewFov: 22, viewZoom: 1, viewHeight: 0, viewOffsetX: 0, avatarYaw: 0,
   lightIntensity: 0.9, lightYaw: -25, lightPitch: 30, ambient: 0.25, rimLight: 0.25,
   showPreview: true, showPoints: true, showStatus: true,
   calibration: defaultCalibration(),
@@ -129,7 +130,7 @@ export const RANGES = {
   mouthGain: [0.2, 2.5], micGain: [0.2, 5], noiseGate: [0, 1], formantScale: [0.95, 1.3], vowelStrength: [0.2, 1.5],
   breathing: [0, 2], idleMotion: [0, 2], armAngle: [55, 88], elbowBend: [0, 60],
   upperBodyGain: [0, 2], armGain: [0.5, 1.5], fingerGain: [0, 1.5], bodySmoothing: [0, 1], handSmoothing: [0, 1],
-  viewFov: [10, 50], viewDistance: [0.6, 4], viewHeight: [-0.8, 0.4], viewOffsetX: [-1, 1], avatarYaw: [-45, 45],
+  viewFov: [10, 50], viewZoom: [0.4, 4], viewHeight: [-0.8, 0.8], viewOffsetX: [-1, 1], avatarYaw: [-45, 45],
   lightIntensity: [0.2, 2], lightYaw: [-90, 90], lightPitch: [-10, 80], ambient: [0, 1.2], rimLight: [0, 1.5],
 } as const satisfies Partial<Record<keyof Settings, readonly [number, number]>>;
 

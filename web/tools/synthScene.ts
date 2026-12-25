@@ -8,7 +8,17 @@ export interface Step {
   roll: number;
 }
 
+export interface View {
+  /** 縦の画角（度）と、目からカメラまでの距離（10 cm 単位）。 */
+  fov: number;
+  distance: number;
+  /** 顔立ちを変える差分ファイル（MakeHuman の .target）の中身。 */
+  target: string;
+  short: boolean;
+}
+
 interface SynthScene {
+  pivot: Vector3;
   renderer: WebGLRenderer;
   scene: Scene;
   camera: PerspectiveCamera;
@@ -19,10 +29,10 @@ interface SynthScene {
 const WIDTH = 1280, HEIGHT = 720;
 const FPS = 30;
 
-/** 静止 → 左右 → 上下 → かしげ → 速い左右 → 真横まで、と動かす。角度は度。 */
-export function sequence(): Step[] {
+/** 静止 → 左右 → 上下 → かしげ → 速い左右 → 真横まで、と動かす。角度は度。short なら、倍率を測る分だけにする。 */
+export function sequence(short: boolean): Step[] {
   const steps: Step[] = [];
-  const parts: [Step['part'], number, number, number][] = [['still', 5, 0, 0], ['yaw', 6, 20, 0.5], ['pitch', 6, 12, 0.5], ['roll', 6, 15, 0.5], ['fast', 5, 20, 1.2], ['turn', 8, 85, 0.25]];
+  const parts: [Step['part'], number, number, number][] = short ? [['still', 2, 0, 0], ['yaw', 4, 20, 0.5], ['pitch', 4, 15, 0.5], ['roll', 4, 15, 0.5]] : [['still', 5, 0, 0], ['yaw', 6, 20, 0.5], ['pitch', 6, 12, 0.5], ['roll', 6, 15, 0.5], ['fast', 5, 20, 1.2], ['turn', 8, 85, 0.25]];
   for (const [part, seconds, size, hz] of parts)
     for (let i = 0; i < seconds * FPS; i++) {
       const v = size * Math.sin((2 * Math.PI * hz * i) / FPS);
@@ -65,8 +75,8 @@ void main() {
   gl_FragColor = vec4(color * (0.32 + 0.72 * key + 0.22 * fill), 1.0);
 }`;
 
-/** 人の形の OBJ（MakeHuman の base.obj）から、体と目だけを読む。 */
-function parseBody(text: string): BufferGeometry {
+/** 人の形の OBJ（MakeHuman の base.obj）から、体と目だけを読む。色を塗る位置は、顔立ちを変える前の形で決める。 */
+function parseBody(text: string, target: string): BufferGeometry {
   const v: number[] = [], eye: number[] = [], index: number[] = [];
   let group = '';
   for (const line of text.split('\n')) {
@@ -79,7 +89,14 @@ function parseBody(text: string): BufferGeometry {
       for (let k = 2; k < f.length; k++) index.push(f[0]!, f[k - 1]!, f[k]!);
     }
   }
+  const paint = [...v];
+  for (const line of target.split('\n')) {
+    const [i, ...d] = line.trim().split(/\s+/);
+    if (!/^\d+$/.test(i ?? '') || d.length < 3) continue;
+    for (let k = 0; k < 3; k++) v[Number(i) * 3 + k]! += Number(d[k]);
+  }
   const g = new BufferGeometry();
+  g.setAttribute('paint', new Float32BufferAttribute(paint, 3));
   g.setAttribute('position', new Float32BufferAttribute(v, 3));
   g.setAttribute('eye', new Float32BufferAttribute(Array.from({ length: v.length / 3 }, (_, i) => eye[i] ?? 0), 1));
   g.setIndex(index);
@@ -88,28 +105,39 @@ function parseBody(text: string): BufferGeometry {
 }
 
 /** 顔を、机の上のカメラと同じくらいの距離から写す。 */
-export async function load(url: string): Promise<SynthScene> {
-  const body = new Mesh(parseBody(await (await fetch(url)).text()), new ShaderMaterial({
-    vertexShader: `attribute float eye; varying vec3 vPosition; varying vec3 vNormal2; varying float vEye;
-      void main() { vPosition = position; vNormal2 = normalize(mat3(modelMatrix) * normal); vEye = eye; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+export async function load(url: string, view: View): Promise<SynthScene> {
+  const geometry = parseBody(await (await fetch(url)).text(), view.target);
+  const body = new Mesh(geometry, new ShaderMaterial({
+    vertexShader: `attribute float eye; attribute vec3 paint; varying vec3 vPosition; varying vec3 vNormal2; varying float vEye;
+      void main() { vPosition = paint; vNormal2 = normalize(mat3(modelMatrix) * normal); vEye = eye; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: FRAGMENT,
   }));
   const scene = new Scene();
   scene.add(body);
-  // 画角は、認識が仮定しているカメラ（縦 63 度）に合わせる。
-  const camera = new PerspectiveCamera(63, WIDTH / HEIGHT, 0.1, 100);
-  camera.position.set(0, 7.1, 7);
+  const camera = new PerspectiveCamera(view.fov, WIDTH / HEIGHT, 0.1, 100);
+  const eyes = eyeCenter(geometry);
+  camera.position.set(0, eyes.y - 0.18, eyes.z + view.distance);
+  // 首の付け根のあたりを中心に回す。
+  const pivot = eyes.clone().add(new Vector3(0, -1.08, -1.05));
   const renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setSize(WIDTH, HEIGHT, false);
   renderer.setClearColor(0x8a8f98);
   const output = document.createElement('canvas');
   output.width = WIDTH;
   output.height = HEIGHT;
-  return { renderer, scene, camera, body, output };
+  return { renderer, scene, camera, body, output, pivot };
 }
 
-/** 首の付け根。ここを中心に回す。 */
-const PIVOT = new Vector3(0, 6.2, 0.2);
+function eyeCenter(g: BufferGeometry): Vector3 {
+  const p = g.getAttribute('position'), eye = g.getAttribute('eye'), sum = new Vector3();
+  let n = 0;
+  for (let i = 0; i < p.count; i++)
+    if (eye.getX(i) > 0.5) {
+      sum.add(new Vector3().fromBufferAttribute(p, i));
+      n++;
+    }
+  return sum.divideScalar(Math.max(1, n));
+}
 
 let seed = 1;
 const random = (): number => {
@@ -120,7 +148,7 @@ const random = (): number => {
 export function render(s: SynthScene, step: Step, noise: number, light: number): HTMLCanvasElement {
   const d = Math.PI / 180;
   s.body.rotation.copy(new Euler(step.pitch * d, step.yaw * d, step.roll * d, 'YXZ'));
-  s.body.position.copy(PIVOT).sub(PIVOT.clone().applyEuler(s.body.rotation));
+  s.body.position.copy(s.pivot).sub(s.pivot.clone().applyEuler(s.body.rotation));
   s.renderer.render(s.scene, s.camera);
   const c = s.output.getContext('2d', { willReadFrequently: true })!;
   c.drawImage(s.renderer.domElement, 0, 0);

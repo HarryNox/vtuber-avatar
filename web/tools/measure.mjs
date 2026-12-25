@@ -9,6 +9,7 @@ const { observeFace } = await server.ssrLoadModule('/src/tracking/faceObservatio
 const { defaultSettings } = await server.ssrLoadModule('/src/app/settings.ts');
 
 const RENDER = 2;
+const STILL = (rows) => rows.findLastIndex((r) => r.part === 'still') + 1;
 const mean = (v) => v.reduce((a, b) => a + b, 0) / v.length;
 const std = (v) => Math.sqrt(mean(v.map((x) => (x - mean(v)) ** 2)));
 const shake = (v) => mean(v.slice(2).map((x, i) => Math.abs(x - 2 * v[i + 1] + v[i])));
@@ -33,13 +34,13 @@ function fit(output, truth) {
 for (const file of process.argv.slice(2)) {
   const rows = JSON.parse(readFileSync(file, 'utf8'));
   const observed = rows.map((r) => observeFace({ ...r.face, landmarks: Float32Array.from(r.face.landmarks), matrix: Float32Array.from(r.face.matrix), blend: Float32Array.from(r.face.blend) }));
-  if (!observed.slice(0, 150).some((o) => o.found)) {
+  if (!observed.slice(0, STILL(rows)).some((o) => o.found)) {
     console.log(`${file}: 顔が見つかりません`);
     continue;
   }
   const settings = defaultSettings();
   // 静止している間の角度を正面として登録する（アプリのキャリブレーションと同じ）。
-  const c = settings.calibration, still = observed.slice(0, 150).filter((o) => o.found);
+  const c = settings.calibration, still = observed.slice(0, STILL(rows)).filter((o) => o.found);
   for (const k of ['yaw', 'pitch', 'roll', 'faceX', 'faceScale']) c[k] = still.map((o) => o[k]).sort((a, b) => a - b)[still.length >> 1];
   // 固定の強さの平滑化（One Euro の速さへの適応と、信頼度の重みを使わない場合）を比べる相手にする。
   const run = (adaptive) => {
@@ -62,9 +63,9 @@ for (const file of process.argv.slice(2)) {
   console.log(`\n${file}（顔の検出 ${rows.filter((r) => r.face.found).length}/${rows.length}）`);
   for (const [name, v] of Object.entries(series)) {
     console.log(`  ${name}`);
-    const calm = v.slice(120, 5 * 60).filter((_, i) => i % RENDER === 0);
+    const calm = v.slice(rows.length > 600 ? 120 : 30, rows.findLastIndex((r) => r.part === 'still') * RENDER).filter((_, i) => i % RENDER === 0);
     console.log(`    静止: ${['yaw', 'pitch', 'roll'].map((k) => `${k} 標準偏差 ${std(calm.map((x) => x[k])).toFixed(3)}° 細かい揺れ ${shake(calm.map((x) => x[k])).toFixed(3)}°`).join(' / ')}`);
-    for (const [part, axis] of [['yaw', 'yaw'], ['pitch', 'pitch'], ['roll', 'roll'], ['fast', 'yaw']]) {
+    for (const [part, axis] of [['yaw', 'yaw'], ['pitch', 'pitch'], ['roll', 'roll'], ['fast', 'yaw']].filter(([part]) => rows.some((r) => r.part === part))) {
       const from = rows.findIndex((r) => r.part === part) * RENDER, to = (rows.findLastIndex((r) => r.part === part) + 1) * RENDER;
       const r = fit(v.slice(from, to).map((x) => x[axis]), truth.slice(from, to).map((x) => x[axis]));
       console.log(`    ${part.padEnd(5)}: 倍率 ${r.gain.toFixed(2)} 遅れ ${r.lag.toFixed(0)} ms 遅れを除いた誤差 ${r.error.toFixed(2)}° 真値との差 ${r.rmse.toFixed(2)}°`);

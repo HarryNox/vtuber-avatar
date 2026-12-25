@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { firefox, webkit } from 'playwright-core';
-import { serve, sleep, until } from './browser.mjs';
+import { canvasCamera, serve, sleep, until } from './browser.mjs';
 
 const [image, output, name, target = 'dist'] = process.argv.slice(2);
 mkdirSync(output, { recursive: true });
@@ -17,23 +17,7 @@ try {
   page.on('console', (m) => {
     if (['error', 'warning'].includes(m.type()) && !/^(INFO|W\d{4}|I\d{4}|WebGL: non-portable|\[JavaScript Warning: "WebGL)/.test(m.text())) errors.push(m.text().slice(0, 400));
   });
-  await page.addInitScript((data) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const c = canvas.getContext('2d'), img = new Image();
-    img.src = data;
-    let t = 0;
-    setInterval(() => {
-      t += 0.05;
-      c.drawImage(img, 20 * Math.sin(t), 0, 1280, 720);
-    }, 33);
-    const media = { getUserMedia: async (o) => {
-      if (!o.video) throw new DOMException('', 'NotFoundError');
-      return canvas.captureStream(30);
-    }, enumerateDevices: async () => [], addEventListener: () => undefined };
-    Object.defineProperty(navigator, 'mediaDevices', { value: media });
-  }, `data:image/jpeg;base64,${readFileSync(image).toString('base64')}`);
+  await page.addInitScript(canvasCamera, `data:image/jpeg;base64,${readFileSync(image).toString('base64')}`);
   await page.goto(`${server.url}?debug=1`);
   const read = () => page.evaluate(() => window.vtuber.read());
   await until('アバター', async () => (await read()).avatar);

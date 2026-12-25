@@ -64,7 +64,8 @@ const TESTS = {
     const curl = Math.max(...['left', 'right'].map((k) => Math.max(...[3, 6, 9].map((i) => range(col((s) => s[k].curl[i]))))));
     check('指が動く', Math.max(...col((s) => Math.max(s.left.finger, s.right.finger))) > 0.9 && curl > 15, `曲げの幅 ${f(curl)}°`);
     check('上半身が動く', Math.max(...col((s) => s.torso.weight)) > 0.9, `傾きの幅 ${f(range(col((s) => s.torso.roll)))}°`);
-    check('腕が体と頭にめり込まない', Math.min(...col((s) => s.clearance ?? 1)) > -0.02, `最小の余裕 ${f(Math.min(...col((s) => s.clearance ?? 1)) * 100)} cm`);
+    check('腕が体と頭にめり込まない', Math.min(...col((s) => s.clearance ?? 1)) >= 0, `最小の余裕 ${f(Math.min(...col((s) => s.clearance ?? 1)) * 100)} cm`);
+    check('腕の関節が急に跳ばない', Math.max(...col((s) => s.armSpeed ?? 0)) < 1000, `最大 ${f(Math.max(...col((s) => s.armSpeed ?? 0)), 0)}°/秒`);
     check('声で口が動く', samples.at(-1).mic.active && Math.max(...col((s) => s.mic.level)) > 0.3 && Math.max(...col((s) => Math.max(...s.mouth))) > 0.3,
       `音量 最大 ${f(Math.max(...col((s) => s.mic.level)), 2)} 口 最大 ${f(Math.max(...col((s) => Math.max(...s.mouth))), 2)}`);
     check('正面を自動で登録する', samples.at(-1).calibrated);
@@ -104,6 +105,75 @@ const TESTS = {
     check('透過: 背景のアルファが 0', a.corners.every((v) => v === 0) && a.clear > 0.3 && a.center === 255,
       `四隅と両端 ${a.corners} 中央 ${a.center} / 透明 ${f(a.clear * 100)}% 不透明 ${f(a.solid * 100)}%`);
     noTrouble('透過', p);
+    await p.context.close();
+  },
+
+  /** 顔と上半身が画面の形に合わせて収まる。拡大と移動ができ、開き直しても残り、元に戻せる。 */
+  async frame(browser) {
+    // アバターが映っている範囲（画面の高さと幅に対する割合）。描いた直後に読む。
+    const bounds = (p) => p.page.evaluate(() => {
+      const { app } = window.vtuber, source = app.stage.canvas;
+      const c = new OffscreenCanvas(200, 400).getContext('2d', { willReadFrequently: true });
+      app.stage.render(app.settings);
+      c.drawImage(source, 0, 0, 200, 400);
+      const d = c.getImageData(0, 0, 200, 400).data;
+      let top = 1, bottom = 0, left = 1, right = 0;
+      for (let y = 0; y < 400; y++)
+        for (let x = 0; x < 200; x++)
+          if (d[(y * 200 + x) * 4 + 3] > 128) {
+            top = Math.min(top, y / 400);
+            bottom = Math.max(bottom, (y + 1) / 400);
+            left = Math.min(left, x / 200);
+            right = Math.max(right, (x + 1) / 200);
+          }
+      return { top, bottom, left, right };
+    });
+    const text = (b) => `上 ${f(b.top * 100)}% 下 ${f(b.bottom * 100)}% 左 ${f(b.left * 100)}% 右 ${f(b.right * 100)}%`;
+    for (const [name, width, height] of [['スマホ縦', 390, 844], ['スマホ横', 844, 390], ['タブレット縦', 820, 1180], ['PC', 1280, 800], ['PC の横に長い窓', 1720, 720]]) {
+      const p = await open(browser, server.url, { viewport: { width, height } });
+      await loaded(p);
+      await p.page.click(START);
+      await ready(p);
+      await sleep(1000);
+      const b = await bounds(p);
+      check(`${name}（${width}×${height}）で顔と上半身が収まる`, b.top > 0.02 && b.top < 0.16 && b.bottom > 0.97, text(b));
+      await shot(p.page, `frame-${width}x${height}`);
+      await p.context.close();
+    }
+
+    const p = await open(browser, server.url, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await loaded(p);
+    await p.page.tap(START);
+    await ready(p);
+    const cdp = await p.context.newCDPSession(p.page);
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    await touch('touchStart', [[150, 400], [240, 400]]);
+    for (let i = 1; i <= 10; i++) await touch('touchMove', [[150 - 6 * i, 400], [240 + 6 * i, 400]]);
+    await touch('touchEnd', []);
+    const zoomed = (await p.read()).view;
+    check('ピンチで拡大する', zoomed.zoom > 1.8 && zoomed.zoom < 2.8, `${f(zoomed.zoom, 2)} 倍`);
+    await p.page.mouse.move(195, 400);
+    await p.page.mouse.wheel(0, 300);
+    await sleep(200);
+    const wheeled = (await p.read()).view;
+    check('ホイールで縮小する', wheeled.zoom < zoomed.zoom - 0.05, `${f(zoomed.zoom, 2)} → ${f(wheeled.zoom, 2)} 倍`);
+    await p.page.mouse.down();
+    await p.page.mouse.move(235, 460, { steps: 5 });
+    await p.page.mouse.up();
+    const moved = (await p.read()).view;
+    check('ドラッグで動かす', moved.x < wheeled.x - 0.01 && moved.height > wheeled.height + 0.01, `左右 ${f(moved.x, 3)} 上下 ${f(moved.height, 3)} m`);
+    await shot(p.page, 'frame-zoomed');
+    await sleep(800);
+    await p.page.reload();
+    await loaded(p);
+    const again = (await p.read()).view;
+    check('開き直しても、大きさと位置が残る', Math.abs(again.zoom - moved.zoom) < 0.01 && Math.abs(again.x - moved.x) < 0.001, `${f(again.zoom, 2)} 倍`);
+    await p.page.tap(START);
+    await ready(p);
+    await p.page.tap('[data-id=fit]');
+    const reset = (await p.read()).view;
+    check('ボタンで元に戻る', reset.zoom === 1 && reset.x === 0 && reset.height === 0 && (await p.page.locator('[data-id=fit]').count()) === 0);
+    noTrouble('枠', p);
     await p.context.close();
   },
 
@@ -242,6 +312,23 @@ const TESTS = {
     await until('体', async () => (await p.read()).bodyFound, 30_000);
     check('認識の準備に失敗しても、やり直して動く', failed > 4 && s.tracking, `失敗させた回数 ${Math.min(failed, 4)}`);
     await p.context.close();
+
+    // 最初の認識に時間がかかっても（混んだ PC では GPU の準備に何十秒もかかる）、止まったと取り違えない。
+    const q = await open(browser, 'about:blank', { allow: [], query: '' });
+    await q.context.grantPermissions(['camera', 'microphone'], { origin: new URL(server.url).origin });
+    await q.context.route(/worker-.*\.js/, async (r) => {
+      const response = await r.fetch();
+      const block = "let first=true;self.addEventListener('message',(e)=>{if(e.data.type==='frame'&&first){first=false;const t=Date.now();while(Date.now()-t<20000){}}});\n";
+      await r.fulfill({ response, body: block + (await response.text()) });
+    });
+    await q.page.goto(`${server.url}?debug=1`);
+    await q.page.click(START);
+    await until('認識の準備', async () => (await q.read()).engine === 'ready');
+    await sleep(1500);
+    const waiting = await q.page.locator('.progress').isVisible();
+    const t = await ready(q);
+    check('最初の認識に 20 秒かかっても、待っていることを表示して、そのまま動き出す', t.tracking && waiting && !q.errors.some((e) => e.includes('止まりました')), q.errors.slice(0, 2).join(' | '));
+    await q.context.close();
   },
 
   /** 回線が遅いときに、進み具合を表示する。 */
