@@ -8,7 +8,7 @@
         "UniGLTF.Utils",
         "UniHumanoid",
         "VRM10.MToon10",
-        "Klak.Syphon.Runtime"
+        "Unity.InferenceEngine"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

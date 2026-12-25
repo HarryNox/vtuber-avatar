@@ -15,6 +15,8 @@ namespace VTuber.Tracking
         const int NormalWidth = 640;
         const int MaxWidth = 1280;
         const float MinEyeDistance = 40f;
+        // The first call of Vision after a while can take most of a minute; a verification run must not go on without it.
+        public const int VerificationWaitMs = 120000;
 
         public TrackingBackendKind Kind => TrackingBackendKind.Vision;
         public int PictureWidth => _width;
@@ -80,7 +82,7 @@ namespace VTuber.Tracking
                 if (Store(request))
                 {
                     _face.Signal();
-                    _face.Wait(2000);
+                    _face.Wait(VerificationWaitMs);
                     _body.WaitSynchronous();
                 }
             }

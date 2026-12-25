@@ -1,4 +1,3 @@
-using Klak.Syphon;
 using UnityEngine;
 using UnityEngine.Rendering;
 using VTuber.App;
@@ -10,27 +9,26 @@ namespace VTuber.Output
     {
         public RenderTexture Output => _output;
         public Camera AvatarCamera => _camera;
-        public string SyphonName => _syphon != null ? _syphon.ServerName : "";
-        public bool SyphonActive => _syphon != null && _syphon.enabled;
+        public TextureSender Sender => _sender;
+        public bool Sending => _sender != null && _sender.enabled;
 
         Camera _camera;
         Light _key, _rim;
         RenderTexture _render, _output;
         Material _composite;
-        SyphonServer _syphon;
-        SyphonResources _syphonResources;
+        TextureSender _sender;
+        Object _senderResources;
         AvatarHost _avatar;
         int _width, _height, _msaa;
         BackgroundMode _background;
-        bool _syphonWanted;
 
         static readonly int BackgroundId = Shader.PropertyToID("_Background");
 
-        public void Initialize(AvatarHost avatar, Shader composite, SyphonResources syphonResources)
+        public void Initialize(AvatarHost avatar, Shader composite, Object senderResources)
         {
             _avatar = avatar;
             _composite = new Material(composite) { hideFlags = HideFlags.DontSave };
-            _syphonResources = syphonResources;
+            _senderResources = senderResources;
 
             var camGo = new GameObject("Avatar Camera");
             camGo.transform.SetParent(transform, false);
@@ -93,7 +91,6 @@ namespace VTuber.Output
                 _render.Create();
                 _output.Create();
                 _camera.targetTexture = _render;
-                if (_syphon != null) _syphon.SourceTexture = _output;
             }
 
             _background = s.background;
@@ -114,27 +111,19 @@ namespace VTuber.Output
             _rim.transform.rotation = Quaternion.Euler(20f, -s.lightYaw * 0.5f + 10f, 0f);
             RenderSettings.ambientLight = new Color(s.ambient, s.ambient, s.ambient * 1.02f);
 
-            _syphonWanted = s.syphonEnabled;
-            UpdateSyphon(s.background == BackgroundMode.Transparent);
+            UpdateSender(s.syphonEnabled, s.background == BackgroundMode.Transparent);
         }
 
-        void UpdateSyphon(bool keepAlpha)
+        void UpdateSender(bool wanted, bool keepAlpha)
         {
-            if (!_syphonWanted)
+            if (!wanted || !TextureSender.Available)
             {
-                if (_syphon != null) _syphon.enabled = false;
+                if (_sender != null) _sender.enabled = false;
                 return;
             }
-            if (_syphon == null)
-            {
-                _syphon = gameObject.AddComponent<SyphonServer>();
-                _syphon.Resources = _syphonResources;
-                _syphon.ServerName = "VTuber Avatar";
-                _syphon.CaptureMethod = CaptureMethod.Texture;
-                _syphon.SourceTexture = _output;
-            }
-            _syphon.KeepAlpha = keepAlpha;
-            _syphon.enabled = true;
+            if (_sender == null) _sender = TextureSender.Factory(gameObject, _senderResources);
+            _sender.Configure("VTuber Avatar", _output, keepAlpha);
+            _sender.enabled = true;
         }
 
         public void UpdateFraming(AppSettings s)

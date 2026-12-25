@@ -1,0 +1,106 @@
+// GPU work around the tracking models: cutting rotated squares out of the camera picture, measuring brightness and noise,
+// and refining the pose landmarks with their heat maps.
+#pragma kernel Crop
+#pragma kernel Measure
+#pragma kernel RefinePose
+
+Texture2D<float4> _Picture;
+SamplerState sampler_LinearClamp;
+uint _Decoded;            // 1 when sampling returns linear light (sRGB texture in a linear project)
+
+// The models expect the values as they are stored in an image file.
+float3 Encode(float3 c)
+{
+    float3 x = saturate(c);
+    float3 stored = x <= 0.0031308 ? x * 12.92 : 1.055 * pow(max(x, 1e-6), 1.0 / 2.4) - 0.055;
+    return _Decoded ? stored : c;
+}
+
+// ---- Crop: picture -> model input (height x width x RGB floats, row 0 at the top) ----
+RWStructuredBuffer<float> _Input;
+uint _Size;
+float4 _RowU, _RowV;      // uv = (dot(_RowU.xyz, p), dot(_RowV.xyz, p)), p = (column, row, 1) at pixel centres
+float _Lod;
+float _Scale, _Bias;      // model input = colour * _Scale + _Bias
+float _Gain;              // brightening of dark pictures
+float2 _Soften;           // sample distance of the noise smoothing in uv, 0 = off
+uint _ZeroOutside;        // 1: black outside the picture, 0: the border pixels continue
+
+float3 Brighten(float3 c)
+{
+    // Gain with a soft shoulder so that bright areas are not clipped hard.
+    float3 x = c * _Gain;
+    return min(1.0, x < 0.8 ? x : 0.8 + 0.2 * (1.0 - exp(-(x - 0.8) / 0.2)));
+}
+
+[numthreads(8, 8, 1)]
+void Crop(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Size || id.y >= _Size) return;
+    float3 p = float3(id.x + 0.5, id.y + 0.5, 1.0);
+    float2 uv = float2(dot(_RowU.xyz, p), dot(_RowV.xyz, p));
+    float3 c;
+    if (_Soften.x > 0.0)
+    {
+        c = 0.25 * (_Picture.SampleLevel(sampler_LinearClamp, uv + _Soften, _Lod).rgb
+                  + _Picture.SampleLevel(sampler_LinearClamp, uv - _Soften, _Lod).rgb
+                  + _Picture.SampleLevel(sampler_LinearClamp, uv + float2(_Soften.x, -_Soften.y), _Lod).rgb
+                  + _Picture.SampleLevel(sampler_LinearClamp, uv - float2(_Soften.x, -_Soften.y), _Lod).rgb);
+    }
+    else c = _Picture.SampleLevel(sampler_LinearClamp, uv, _Lod).rgb;
+    c = Encode(c);
+    if (_Gain > 1.0) c = Brighten(c);
+    if (_ZeroOutside && (any(uv < 0.0) || any(uv > 1.0))) c = 0.0;
+    c = c * _Scale + _Bias;
+    uint i = (id.y * _Size + id.x) * 3;
+    _Input[i] = c.r;
+    _Input[i + 1] = c.g;
+    _Input[i + 2] = c.b;
+}
+
+// ---- Measure: mean brightness and Immerkaer's noise estimate of a box ----
+RWStructuredBuffer<uint> _Sums;   // brightness (0-255), noise response x 16, number of samples
+uint4 _Box;                       // x, y, step x, step y in pixels of mip level _Mip
+uint _Mip;
+
+float Green(int2 p) { return Encode(_Picture.Load(int3(p, _Mip)).rgb).g * 255.0; }
+
+[numthreads(8, 8, 1)]
+void Measure(uint3 id : SV_DispatchThreadID)
+{
+    int2 p = int2(_Box.xy + id.xy * _Box.zw);
+    float luma = dot(Encode(_Picture.Load(int3(p, _Mip)).rgb), float3(0.299, 0.587, 0.114)) * 255.0;
+    float v = Green(p + int2(-1, -1)) - 2.0 * Green(p + int2(0, -1)) + Green(p + int2(1, -1))
+            - 2.0 * Green(p + int2(-1, 0)) + 4.0 * Green(p) - 2.0 * Green(p + int2(1, 0))
+            + Green(p + int2(-1, 1)) - 2.0 * Green(p + int2(0, 1)) + Green(p + int2(1, 1));
+    InterlockedAdd(_Sums[0], (uint)(luma + 0.5));
+    InterlockedAdd(_Sums[1], (uint)(abs(v) * 16.0 + 0.5));
+    InterlockedAdd(_Sums[2], 1u);
+}
+
+// ---- RefinePose: moves each landmark to the centre of its heat map peak (7x7 cells around it) ----
+RWStructuredBuffer<float> _Landmarks;   // 39 x (x, y, z, visibility, presence), x and y in input pixels
+StructuredBuffer<float> _Heatmap;       // 64 x 64 x 39 logits
+static const int HeatSize = 64, HeatLandmarks = 39;
+
+[numthreads(39, 1, 1)]
+void RefinePose(uint3 id : SV_DispatchThreadID)
+{
+    int n = id.x;
+    float cell = _Size / (float)HeatSize;
+    int cx = (int)(_Landmarks[n * 5] / cell), cy = (int)(_Landmarks[n * 5 + 1] / cell);
+    if (cx < 0 || cx >= HeatSize || cy < 0 || cy >= HeatSize) return;
+    float sum = 0.0, sx = 0.0, sy = 0.0, peak = 0.0;
+    for (int y = max(0, cy - 3); y < min(HeatSize, cy + 4); y++)
+        for (int x = max(0, cx - 3); x < min(HeatSize, cx + 4); x++)
+        {
+            float c = 1.0 / (1.0 + exp(-_Heatmap[(y * HeatSize + x) * HeatLandmarks + n]));
+            sum += c;
+            sx += c * x;
+            sy += c * y;
+            peak = max(peak, c);
+        }
+    if (peak < 0.5 || sum <= 0.0) return;
+    _Landmarks[n * 5] = sx / sum * cell;
+    _Landmarks[n * 5 + 1] = sy / sum * cell;
+}

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using UnityEngine;
+using VTuber.Tracking;
 
 namespace VTuber.App
 {
@@ -27,7 +28,7 @@ namespace VTuber.App
     [Serializable]
     public sealed class AppSettings
     {
-        public const int CurrentVersion = 3;
+        public const int CurrentVersion = 4;
         public int version = CurrentVersion;
         public string vrmPath = "";
 
@@ -36,6 +37,7 @@ namespace VTuber.App
         public int cameraHeight = 720;
         public int cameraFps = 30;
         public bool mirror = true;
+        public TrackingBackendKind trackingBackend = TrackingBackendKind.Auto;
 
         public float headYawGain = 1f;
         public float headPitchGain = 1f;
@@ -98,7 +100,18 @@ namespace VTuber.App
         public bool showCameraPreview = true;
         public float uiScale = 1f;
 
+        // The neutral pose as the current backend measures it. The other backend has its own zero points, so its calibration
+        // is kept aside and comes back when the user switches (version 4).
         public Calibration calibration = new Calibration();
+        public TrackingBackendKind calibrationBackend = TrackingBackendKind.Auto;
+        public Calibration otherCalibration = new Calibration();
+
+        public void UseCalibrationOf(TrackingBackendKind backend)
+        {
+            if (calibrationBackend == backend) return;
+            if (calibrationBackend != TrackingBackendKind.Auto) (calibration, otherCalibration) = (otherCalibration, calibration);
+            calibrationBackend = backend;
+        }
 
         public static string FilePath => Path.Combine(Application.persistentDataPath, "settings.json");
 
@@ -113,6 +126,7 @@ namespace VTuber.App
                     if (s != null)
                     {
                         s.calibration ??= new Calibration();
+                        s.otherCalibration ??= new Calibration();
                         s.Migrate();
                         return s;
                     }
@@ -139,6 +153,13 @@ namespace VTuber.App
             {
                 upperBodyEnabled = armsEnabled = fingersEnabled = true;
                 calibration.bodyValid = false;
+            }
+            // Version 4 adds the choice of the tracking backend. Calibrations made before belong to Apple Vision.
+            if (version < 4)
+            {
+                trackingBackend = TrackingBackendKind.Auto;
+                calibrationBackend = TrackingBackendKind.Vision;
+                otherCalibration = new Calibration();
             }
             version = CurrentVersion;
         }

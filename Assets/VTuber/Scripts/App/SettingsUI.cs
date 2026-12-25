@@ -1,6 +1,7 @@
 using System;
 using UnityEngine;
 using VTuber.Avatar;
+using VTuber.Output;
 using VTuber.Tracking;
 
 namespace VTuber.App
@@ -39,7 +40,8 @@ namespace VTuber.App
 
         float _screenW, _screenH;
 
-        float Scale => Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / Platform.NormalDpi);
+        // Follows the display's scaling, but never so large that the panel does not fit into a small window.
+        float Scale => Mathf.Min(Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / Platform.NormalDpi), Mathf.Max(1f, Screen.height / 560f));
 
         void Awake()
         {
@@ -227,7 +229,7 @@ namespace VTuber.App
             if (s.upperBodyEnabled || s.armsEnabled || s.fingersEnabled)
                 text += $" ／ 体 {t.Body.Fps:0} fps：" + (_app.BodySolver.BodyFound ? "検出中" : "見つかりません");
             if (!string.IsNullOrEmpty(t.Body.Status)) text += "\n⚠ " + t.Body.Status;
-            if (_app.Output.SyphonActive) text += " ／ Syphon: " + _app.Output.SyphonName;
+            if (_app.Output.Sending) text += $" ／ {TextureSender.SystemName}: {_app.Output.Sender.PublishedName}";
             if (!string.IsNullOrEmpty(t.Status)) text += "\n⚠ " + t.Status;
             if (!string.IsNullOrEmpty(_app.LipSync.Status)) text += "\n⚠ " + _app.LipSync.Status;
             if (!_app.Avatar.HasAvatar && !_app.Avatar.Loading) text += "\nVRMが読み込まれていません。「アバター」タブの「VRMを開く」から選んでください";
@@ -334,6 +336,14 @@ namespace VTuber.App
                 _app.RestartCamera();
             }
             if (GUILayout.Button("カメラを再接続")) _app.RestartCamera();
+            if (TrackingBackends.VisionAvailable && TrackingBackends.MeshAvailable)
+            {
+                GUILayout.Label("認識の方式");
+                int mesh = t.BackendKind == TrackingBackendKind.Mesh ? 1 : 0;
+                int chosen = GUILayout.SelectionGrid(mesh, new[] { TrackingBackends.Label(TrackingBackendKind.Vision), TrackingBackends.Label(TrackingBackendKind.Mesh) }, 2);
+                if (chosen != mesh) _app.UseTrackingBackend(chosen == 1 ? TrackingBackendKind.Mesh : TrackingBackendKind.Vision);
+                Note("ふつうは Apple Vision のままで大丈夫です。MediaPipe は Windows 版と同じ認識です。正面の登録は方式ごとに覚えます。");
+            }
             s.mirror = GUILayout.Toggle(s.mirror, " 鏡のように動かす（ミラー）");
             s.showCameraPreview = GUILayout.Toggle(s.showCameraPreview, " カメラ映像と顔の点を左下に表示");
 
@@ -492,8 +502,9 @@ namespace VTuber.App
             Section("背景");
             int bg = GUILayout.SelectionGrid((int)s.background, new[] { "透過", "グリーン", "ブルー", "マゼンタ" }, 4);
             if (bg != (int)s.background) s.background = (BackgroundMode)bg;
-            Note("OBS の「Syphon Client」なら透過のまま取り込めます。ウィンドウキャプチャで取り込むときはグリーンにして、OBS でクロマキーをかけます");
-            s.syphonEnabled = GUILayout.Toggle(s.syphonEnabled, " Syphon で OBS に送る（名前: VTuber Avatar）");
+            Note(Platform.ObsSourceName.Length > 0 ? $"OBS の「{Platform.ObsSourceName}」なら透過のまま取り込めます。ウィンドウキャプチャで取り込むときはグリーンにして、OBS でクロマキーをかけます" : "ウィンドウキャプチャで取り込むときはグリーンにして、OBS でクロマキーをかけます");
+            if (TextureSender.Available)
+                s.syphonEnabled = GUILayout.Toggle(s.syphonEnabled, $" {TextureSender.SystemName} で OBS に送る（名前: VTuber Avatar）");
 
             Section("出力サイズと画質");
             int sizeIndex = Array.FindIndex(OutputSizes, o => o.w == s.outputWidth && o.h == s.outputHeight);
@@ -546,7 +557,7 @@ namespace VTuber.App
                 string vrm = s.vrmPath;
                 var fresh = new AppSettings { vrmPath = vrm };
                 JsonUtility.FromJsonOverwrite(JsonUtility.ToJson(fresh), s);
-                _app.Solver.ResetAdaptation(s.calibration);
+                _app.UseTrackingBackend(s.trackingBackend);
                 _app.RestartCamera();
                 _app.RestartMicrophone();
                 _app.ShowNotice("設定を初期値に戻しました");

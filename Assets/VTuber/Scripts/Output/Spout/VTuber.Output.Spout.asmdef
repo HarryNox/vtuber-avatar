@@ -1,0 +1,22 @@
+{
+    "name": "VTuber.Output.Spout",
+    "rootNamespace": "VTuber",
+    "references": [
+        "VTuber.Runtime",
+        "Klak.Spout.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor",
+        "WindowsStandalone64"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "UNITY_EDITOR_WIN || !UNITY_EDITOR"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

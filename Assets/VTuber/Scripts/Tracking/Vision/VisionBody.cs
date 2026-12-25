@@ -94,8 +94,8 @@ namespace VTuber.Tracking
 
         public void WaitSynchronous()
         {
-            if (_syncPending) _pose.Wait(2000);
-            if (_syncDepthPending) _depth.Wait(3000);
+            if (_syncPending) _pose.Wait(VisionBackend.VerificationWaitMs);
+            if (_syncDepthPending) _depth.Wait(VisionBackend.VerificationWaitMs);
             _syncPending = _syncDepthPending = false;
         }
 

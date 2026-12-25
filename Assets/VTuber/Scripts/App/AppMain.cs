@@ -1,6 +1,5 @@
 using System;
 using System.Threading.Tasks;
-using Klak.Syphon;
 using UnityEngine;
 using VTuber.Audio;
 using VTuber.Avatar;
@@ -13,7 +12,8 @@ namespace VTuber.App
     {
         [SerializeField] Shader _compositeShader = default;
         [SerializeField] Shader _previewShader = default;
-        [SerializeField] SyphonResources _syphonResources = default;
+        // Syphon or Spout resources; the build sets the one for its platform (SenderResources in the editor scripts).
+        [SerializeField] UnityEngine.Object _senderResources = default;
 
         public AppSettings Settings { get; private set; }
         public FaceTracker Tracker { get; private set; }
@@ -62,7 +62,7 @@ namespace VTuber.App
             LipSync.transform.SetParent(transform, false);
             Avatar = new GameObject("Avatar").AddComponent<AvatarHost>();
             Output = new GameObject("Output").AddComponent<OutputRenderer>();
-            Output.Initialize(Avatar, _compositeShader, _syphonResources);
+            Output.Initialize(Avatar, _compositeShader, _senderResources);
             Avatar.Loaded += () =>
             {
                 Settings.vrmPath = Avatar.LoadedPath;
@@ -76,8 +76,8 @@ namespace VTuber.App
         void Start()
         {
             ApplySettings();
-            Solver.ResetAdaptation(Settings.calibration);
-            BodySolver.ResetReference(Settings.calibration);
+            UseTrackingBackend(Settings.trackingBackend);
+            Debug.Log($"[VTuber] started: tracking {Tracker.BackendKind}, {SystemInfo.graphicsDeviceType} on {SystemInfo.graphicsDeviceName}, {SystemInfo.operatingSystem}");
             if (TestMode) return;
 
             try { Platform.RequestCameraAndMicrophone(); }
@@ -85,6 +85,16 @@ namespace VTuber.App
             Tracker.StartCamera(Settings.cameraDevice, Settings.cameraWidth, Settings.cameraHeight, Settings.cameraFps);
             if (Settings.lipSyncMode != LipSyncMode.CameraOnly) LipSync.StartMicrophone(Settings.micDevice);
             if (!string.IsNullOrEmpty(Settings.vrmPath)) _ = LoadAvatar(Settings.vrmPath);
+        }
+
+        public void UseTrackingBackend(TrackingBackendKind wanted)
+        {
+            Settings.trackingBackend = wanted;
+            Tracker.UseBackend(wanted);
+            Settings.UseCalibrationOf(Tracker.BackendKind);
+            Solver.ResetAdaptation(Settings.calibration);
+            BodySolver.ResetReference(Settings.calibration);
+            MarkDirty();
         }
 
         public void ApplySettings()
@@ -98,6 +108,7 @@ namespace VTuber.App
         {
             ShowNotice("読み込み中…");
             bool ok = await Avatar.LoadAsync(path);
+            if (ok) Debug.Log("[VTuber] avatar loaded: " + Avatar.Title);
             if (!ok && !string.IsNullOrEmpty(Avatar.Error)) ShowNotice(Avatar.Error, Avatar.FileAccessDenied ? 20f : 6f);
             return ok;
         }

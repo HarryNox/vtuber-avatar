@@ -1,0 +1,22 @@
+{
+    "name": "VTuber.Output.Syphon",
+    "rootNamespace": "VTuber",
+    "references": [
+        "VTuber.Runtime",
+        "Klak.Syphon.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor",
+        "macOSStandalone"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "UNITY_EDITOR_OSX || !UNITY_EDITOR"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

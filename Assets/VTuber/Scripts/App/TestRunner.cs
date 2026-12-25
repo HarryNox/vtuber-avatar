@@ -34,7 +34,7 @@ namespace VTuber.App
             _out = Arg("-vtOut", Path.Combine(Application.temporaryCachePath, "vt-test"));
             Directory.CreateDirectory(Path.Combine(_out, "frames"));
             var s = _app.Settings;
-            s.syphonEnabled = Arg("-vtSyphon", "0") == "1";
+            s.syphonEnabled = Arg("-vtSender", Arg("-vtSyphon", "0")) == "1";
             s.mirror = Arg("-vtMirror", "1") == "1";
             s.targetFps = 60;
             if (Arg("-vtBackground") == "green") s.background = BackgroundMode.Green;
@@ -42,11 +42,15 @@ namespace VTuber.App
             s.outputHeight = (int)ArgF("-vtHeight", 720);
             _app.ApplySettings();
 
-            bool realtime = Arg("-vtRealtime", "0") == "1";
+            string camera = Arg("-vtCamera");
+            bool realtime = camera != null || Arg("-vtRealtime", "0") == "1";
             if (!realtime) Time.captureFramerate = 30;
             _app.Tracker.VideoFollowsGameTime = !realtime;
             _app.Tracker.Synchronous = !realtime;
 
+            VTuber.Tracking.MeshBackend.DumpPath = Arg("-vtMeshDump");
+            VTuber.Tracking.MeshBackend.PoseModelName = Arg("-vtPoseModel", VTuber.Tracking.MeshBackend.PoseModelName);
+            if (Arg("-vtTracker") != null) _app.UseTrackingBackend(Arg("-vtTracker") == "mesh" ? VTuber.Tracking.TrackingBackendKind.Mesh : VTuber.Tracking.TrackingBackendKind.Vision);
             VTuber.Avatar.AvatarHost.FitSleeveColliders = Arg("-vtFitColliders", "1") == "1";
             // Robustness measures can be switched off one by one (or all with -vtTrackLegacy 1) to compare with before.
             bool legacy = Arg("-vtTrackLegacy", "0") == "1";
@@ -63,7 +67,7 @@ namespace VTuber.App
             if (Arg("-vtArmGain") != null) s.armGain = ArgF("-vtArmGain", s.armGain);
             VTuber.Tracking.TrackingTuning.BodyDepth3D = Arg("-vtBody3D", "1") == "1";
             VTuber.Tracking.TrackingTuning.BodyCollision = Arg("-vtBodyCollision", "1") == "1";
-            Log($"test start realtime={realtime} out={_out}");
+            Log($"test start realtime={realtime} tracker={_app.Tracker.BackendKind} graphics={SystemInfo.graphicsDeviceType} gpu={SystemInfo.graphicsDeviceName} out={_out}");
             Log($"settings version={s.version} camera={s.cameraWidth}x{s.cameraHeight} eyeCloseEase={s.eyeCloseEase:0.00} " +
                 $"body={s.upperBodyEnabled}/{s.armsEnabled}/{s.fingersEnabled} depth3D={VTuber.Tracking.TrackingTuning.BodyDepth3D} collision={VTuber.Tracking.TrackingTuning.BodyCollision} bodyCalibrated={s.calibration.bodyValid}");
             if (Arg("-vtUiShots") == "1") StartCoroutine(Heartbeat());
@@ -95,7 +99,8 @@ namespace VTuber.App
             string video = Arg("-vtVideo");
             string audio = Arg("-vtAudio");
             string frames = Arg("-vtFrames");
-            if (frames != null) _app.Tracker.StartImageSequence(frames);
+            if (camera != null) _app.Tracker.StartCamera(camera, s.cameraWidth, s.cameraHeight, s.cameraFps);
+            else if (frames != null) _app.Tracker.StartImageSequence(frames);
             else if (video != null) _app.Tracker.StartVideo(video, loop: soakMinutes > 0f);
             if (audio != null) _app.LipSync.StartFile(audio, loop: soakMinutes > 0f);
 
@@ -123,6 +128,7 @@ namespace VTuber.App
             float maxSeconds = ArgF("-vtSeconds", 60f);
             int captureEvery = (int)ArgF("-vtCaptureEvery", 30f);
             int calibrateAt = (int)ArgF("-vtCalibrateFrame", -1f);
+            if (realtime && s.syphonEnabled) StartCoroutine(SenderCheck(5f));
             OpenLog();
             int frame = 0;
             float start = Time.time;
@@ -133,11 +139,12 @@ namespace VTuber.App
                 WriteRow(frame);
                 if (captureEvery > 0 && frame % captureEvery == 0) Capture(frame);
                 frame++;
-                bool videoDone = (video == null && frames == null) || _app.Tracker.VideoFinished;
+                bool videoDone = camera == null && ((video == null && frames == null) || _app.Tracker.VideoFinished);
                 bool audioDone = audio == null || _app.LipSync.FileFinished;
                 if (videoDone && audioDone && frame > 30) break;
             }
-            Log($"frames={frame} duration={Time.time - start:0.00}s");
+            Log($"frames={frame} duration={Time.time - start:0.00}s render={frame / Mathf.Max(0.01f, Time.time - start):0.0}fps");
+            if (camera != null) Log($"camera size={_app.Tracker.CameraWidth}x{_app.Tracker.CameraHeight} {_app.Tracker.CameraFps:0}fps status={_app.Tracker.Status}");
             Log(_app.Tracker.DescribeStats());
             Log($"body pass {_app.Tracker.Body.Fps:0.0}fps {_app.Tracker.Body.ProcessMs:0.0}ms, 3D {_app.Tracker.Body.Fps3D:0.0}fps {_app.Tracker.Body.ProcessMs3D:0}ms, " +
                 $"learned upper arm {_app.BodySolver.UpperArmLength:0.00} forearm {_app.BodySolver.ForearmLength:0.00} shoulder widths");
@@ -177,37 +184,73 @@ namespace VTuber.App
             }
         }
 
-        // Receives our own Syphon output through a Syphon client, as OBS would, and saves it.
-        IEnumerator SyphonCheck()
+        // Receives our own output the way OBS does (Syphon or Spout), compares it with what was sent and saves it.
+        IEnumerator SenderCheck(float delay)
         {
-            yield return new WaitForSecondsRealtime(20f);
-            string found = null;
-            foreach (var name in Klak.Syphon.SyphonServerDirectory.ServerNames)
+            yield return new WaitForSecondsRealtime(delay);
+            string system = VTuber.Output.TextureSender.SystemName.ToLowerInvariant();
+            var sender = _app.Output.Sender;
+            if (sender == null)
             {
-                Log("syphon server: " + name);
-                if (name.EndsWith(_app.Output.SyphonName)) found = name;
+                Log("sender check: nothing is being sent");
+                yield break;
+            }
+            string found = null;
+            foreach (var name in sender.FindSources())
+            {
+                Log($"{system} source: {name}");
+                if (name.EndsWith(sender.PublishedName)) found = name;
             }
             if (found == null)
             {
-                Log("syphon check: server not found");
+                Log($"{system} check: source not found");
                 yield break;
             }
-            var client = gameObject.AddComponent<Klak.Syphon.SyphonClient>();
-            client.ServerName = found.Contains("/") ? found.Substring(found.IndexOf('/') + 1) : found;
-            for (int i = 0; i < 300 && client.Texture == null; i++) yield return null;
+            var receiver = sender.Receive(found);
+            for (int i = 0; i < 300 && receiver.Picture == null; i++) yield return null;
             for (int i = 0; i < 10; i++) yield return null;
-            if (client.Texture == null)
+            var tex = receiver.Picture;
+            if (tex == null)
             {
-                Log("syphon check: no texture received");
+                Log($"{system} check: no texture received");
                 yield break;
             }
-            var tex = client.Texture;
+            yield return new WaitForEndOfFrame();
             var rt = RenderTexture.GetTemporary(tex.width, tex.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             Graphics.Blit(tex, rt);
-            SavePng(rt, Path.Combine(_out, "syphon_received.png"));
+            var received = SavePng(rt, Path.Combine(_out, system + "_received.png"));
             RenderTexture.ReleaseTemporary(rt);
-            Log($"syphon check: received {tex.width}x{tex.height} from '{found}'");
-            Destroy(client);
+            var sent = SavePng(_app.Output.Output, Path.Combine(_out, system + "_sent.png"));
+            Log($"{system} check: received {tex.width}x{tex.height} from '{found}', {CompareAlpha(sent, received)}");
+            Destroy(receiver);
+        }
+
+        // Share of clear, half covered and solid pixels in both pictures, and how many differ (the avatar may have moved a little).
+        static string CompareAlpha(Color32[] sent, Color32[] received)
+        {
+            string Shares(Color32[] p)
+            {
+                int clear = 0, solid = 0;
+                foreach (var c in p)
+                {
+                    if (c.a == 0) clear++;
+                    else if (c.a == 255) solid++;
+                }
+                return $"clear {100f * clear / p.Length:0.0}% partial {100f * (p.Length - clear - solid) / p.Length:0.00}% solid {100f * solid / p.Length:0.0}%";
+            }
+            string text = $"sent [{Shares(sent)}] received [{Shares(received)}]";
+            if (sent.Length != received.Length) return text + " sizes differ";
+            int alpha = 0;
+            double colour = 0;
+            int count = 0;
+            for (int i = 0; i < sent.Length; i++)
+            {
+                if (Mathf.Abs(sent[i].a - received[i].a) > 16) alpha++;
+                if (sent[i].a != 255 || received[i].a != 255) continue;
+                colour += Mathf.Abs(sent[i].r - received[i].r) + Mathf.Abs(sent[i].g - received[i].g) + Mathf.Abs(sent[i].b - received[i].b);
+                count += 3;
+            }
+            return text + $" alpha differs in {100f * alpha / sent.Length:0.00}% of the pixels, mean colour difference {(count > 0 ? colour / count : 0):0.00}/255";
         }
 
         IEnumerator SwapTest(string a, string b, int count)
@@ -229,7 +272,7 @@ namespace VTuber.App
         IEnumerator Soak(float minutes)
         {
             OpenPerf();
-            if (_app.Settings.syphonEnabled) StartCoroutine(SyphonCheck());
+            if (_app.Settings.syphonEnabled) StartCoroutine(SenderCheck(20f));
             float start = Time.realtimeSinceStartup;
             float next = 0f;
             int captures = 0;
@@ -258,7 +301,7 @@ namespace VTuber.App
                            "aa,ih,ou,ee,oh,audio_level,p_a,p_i,p_u,p_e,p_o," +
                            "bone_pitch,bone_yaw,bone_roll,w_blinkL,w_blinkR,w_aa,w_ih,w_ou,w_ee,w_oh,track_fps,process_ms,render_fps,spring_deg,spring_inside,spring_inside_arm," +
                            "quality,inside,precision,brightness,gain,noise,smoothed,lm_jitter,eye_px," +
-                           "body_found,body_fps,body_ms,body3d_fps,body3d_ms,torso_w,torso_roll,torso_pitch,torso_yaw,shrug,upper_len,fore_len,clearance,ang_speed," +
+                           "body_found,body_fps,body_ms,body3d_fps,body3d_ms,torso_w,torso_roll,torso_pitch,torso_yaw,shrug,upper_len,fore_len,clearance,ang_speed,shoulder_px,shoulder_x,shoulder_y,body_picture_w," +
                            BodyColumns("L") + "," + BodyColumns("R"));
         }
 
@@ -303,6 +346,8 @@ namespace VTuber.App
             Append(bs.BodyFound ? 1 : 0).Append(bt.Fps).Append(bt.ProcessMs).Append(bt.Fps3D).Append(bt.ProcessMs3D)
                 .Append(bp.TorsoWeight).Append(bp.Roll).Append(bp.Pitch).Append(bp.Yaw).Append(bp.ShrugLeft)
                 .Append(bs.UpperArmLength).Append(bs.ForearmLength).Append(rig.MinClearance < 1e8f ? rig.MinClearance : 9f).Append(rig.MaxAngularSpeed);
+            var shoulders = ((Vector2)bs.Last[VTuber.Tracking.BodyJoint.LeftShoulder] + (Vector2)bs.Last[VTuber.Tracking.BodyJoint.RightShoulder]) * 0.5f;
+            Append(bs.ShoulderWidthPixels).Append(shoulders.x).Append(shoulders.y).Append(bs.Last.Width);
             AppendArm(bp.Left, bs.ObservedLeft, rig.Left);
             AppendArm(bp.Right, bs.ObservedRight, rig.Right);
             _line.Length--;
@@ -360,7 +405,7 @@ namespace VTuber.App
             }
         }
 
-        static void SavePng(RenderTexture rt, string path)
+        static Color32[] SavePng(RenderTexture rt, string path)
         {
             var prev = RenderTexture.active;
             RenderTexture.active = rt;
@@ -369,7 +414,9 @@ namespace VTuber.App
             tex.Apply();
             RenderTexture.active = prev;
             File.WriteAllBytes(path, tex.EncodeToPNG());
+            var pixels = tex.GetPixels32();
             Destroy(tex);
+            return pixels;
         }
 
         void Log(string message)

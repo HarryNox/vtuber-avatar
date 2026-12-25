@@ -233,7 +233,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: VTuber.Runtime::VTuber.App.AppMain
   _compositeShader: {fileID: 4800000, guid: eaa3b5031a71e4423b7d4c58d42d0564, type: 3}
   _previewShader: {fileID: 4800000, guid: 44d37e97dd0d244af9bd7fda975ebaf7, type: 3}
-  _syphonResources: {fileID: 11400000, guid: 4f35cf6570beb4605a26cd2d71c4f8fc, type: 2}
+  _senderResources: {fileID: 0}
 --- !u!4 &1352659135
 Transform:
   m_ObjectHideFlags: 0

@@ -47,11 +47,17 @@ namespace VTuber.Tracking
         readonly FaceResults _results = new FaceResults();
         ITrackingBackend _backend;
         TrackingBackendKind _wantedBackend;
-        string _status = "";
+        string _status = "", _loggedStatus = "";
         bool _newFrame;
 
         float _fpsTimer;
         int _cameraFrames;
+        float _cameraSilence;
+        int _cameraPictures;
+        // What the settings ask for (the running camera may have fallen back to another size).
+        bool _cameraWanted;
+        string _wantedCamera;
+        int _wantedWidth, _wantedHeight, _wantedFps;
         float _statsTimer, _statsLogTimer;
         float _cameraStartTime;
         bool _cameraRetried;
@@ -124,6 +130,13 @@ namespace VTuber.Tracking
         {
             StopSource();
             _cameraRetried = false;
+            _cameraWanted = true;
+            _wantedCamera = deviceName;
+            _wantedWidth = width;
+            _wantedHeight = height;
+            _wantedFps = fps;
+            _cameraSilence = 0f;
+            _cameraPictures = 0;
             var devices = WebCamTexture.devices;
             if (devices.Length == 0)
             {
@@ -195,6 +208,7 @@ namespace VTuber.Tracking
 
         public void StopSource()
         {
+            _cameraWanted = false;
             if (_webcam != null)
             {
                 _webcam.Stop();
@@ -245,6 +259,8 @@ namespace VTuber.Tracking
             if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.isPlaying && _status.StartsWith("カメラを開始"))
                 _status = "";
             UpdateCameraHealth();
+            if (Status != _loggedStatus) Debug.Log("[VTuber] tracking status: " + (Status.Length > 0 ? Status : "ok"));
+            _loggedStatus = Status;
             UpdateStats();
             Body.Update(Time.unscaledDeltaTime);
 
@@ -258,6 +274,8 @@ namespace VTuber.Tracking
             {
                 _newFrame = true;
                 _cameraFrames++;
+                _cameraPictures++;
+                _cameraSilence = 0f;
             }
             else if (SourceKind == FaceSourceKind.Video && _video != null && _video.isPrepared && _videoTexture != null && _video.frame >= 0 && _video.frame != _lastVideoFrame)
             {
@@ -293,9 +311,24 @@ namespace VTuber.Tracking
             _backend.Submit(_analysis, Synchronous ? Time.timeAsDouble : Time.unscaledTimeAsDouble, Synchronous);
         }
 
+        const string CameraSilent = "カメラの映像が来ません（ほかのアプリがカメラを使っていないか、カメラの許可を確認してください）";
+
         void UpdateCameraHealth()
         {
+            if (!_cameraWanted) return;
+            // No pictures: the camera is used by another app, was unplugged or is not allowed. Say so and open it again from
+            // time to time, so that it comes back by itself. (Short steps, or waking up from sleep would count as silence.)
+            _cameraSilence += Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+            if (_cameraSilence > 16f)
+            {
+                StartCamera(_wantedCamera, _wantedWidth, _wantedHeight, _wantedFps);
+                if (_webcam != null) _status = CameraSilent;
+                return;
+            }
             if (SourceKind != FaceSourceKind.Camera || _webcam == null) return;
+            if (_cameraSilence > 6f) _status = CameraSilent;
+            // Opening a camera that is in use can still deliver a single empty picture.
+            else if (_status == CameraSilent && _cameraPictures > 10) _status = "";
             // A camera that cannot deliver the requested size sometimes does not start at all: fall back to 640x480 once.
             if (!_cameraRetried && _webcam.width <= 16 && Time.unscaledTime - _cameraStartTime > 4f && _cameraRequestWidth > 640)
             {
@@ -304,6 +337,7 @@ namespace VTuber.Tracking
                 int fps = _cameraRequestFps;
                 StopSource();
                 _cameraRetried = true;
+                _cameraWanted = true;
                 _webcam = new WebCamTexture(name, 640, 480, fps);
                 _webcam.Play();
                 SourceKind = FaceSourceKind.Camera;
@@ -336,7 +370,7 @@ namespace VTuber.Tracking
         public string DescribeStats()
         {
             var t = Stats;
-            return $"tracking (last {t.Seconds:0}s, {t.Frames} frames): lost {t.LostRatio * 100f:0.0}%, landmark jitter {t.Jitter:0.00}% of eye distance, " +
+            return $"tracking (last {t.Seconds:0}s, {t.Frames} frames): lost {t.LostRatio * 100f:0.0}%, landmark jitter {(float.IsNaN(t.Jitter) ? "-" : t.Jitter.ToString("0.00") + "%")} of eye distance, " +
                    $"face brightness {t.Brightness:0} gain {t.Gain:0.00} noise {t.Noise:0.0} smoothed {t.SmoothedRatio * 100f:0}%, quality {t.Quality:0.00}, " +
                    $"analysis {(_analysis != null ? _analysis.width : 0)}px, camera {CameraWidth}x{CameraHeight} {CameraFps:0.0}fps, {BackendKind} {ProcessMs:0.0}ms";
         }

@@ -13,6 +13,8 @@ namespace VTuber
     {
 #if UNITY_EDITOR_OSX || (UNITY_STANDALONE_OSX && !UNITY_EDITOR)
         public const string OpenShortcut = "⌘O";
+        // The OBS source that receives the transparent picture.
+        public const string ObsSourceName = "Syphon Client";
         // Pixel density at which the settings panel is drawn at its normal size.
         public const float NormalDpi = 144f;
         public static readonly string[] JapaneseFonts = { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue" };
@@ -47,6 +49,7 @@ namespace VTuber
 
 #elif UNITY_EDITOR_WIN || (UNITY_STANDALONE_WIN && !UNITY_EDITOR)
         public const string OpenShortcut = "Ctrl+O";
+        public const string ObsSourceName = "Spout2 Capture";
         public const float NormalDpi = 96f;
         public static readonly string[] JapaneseFonts = { "Yu Gothic UI", "Meiryo UI", "Meiryo", "MS UI Gothic" };
         public const string PrivacyHelp = "映像や音声が来ないときは、Windows の設定 → プライバシーとセキュリティ → カメラ／マイク で、「デスクトップ アプリがカメラ（マイク）にアクセスできるようにする」をオンにしてください。";
@@ -161,6 +164,7 @@ namespace VTuber
 
 #else
         public const string OpenShortcut = "Ctrl+O";
+        public const string ObsSourceName = "";
         public const float NormalDpi = 144f;
         public static readonly string[] JapaneseFonts = { "Noto Sans CJK JP", "sans-serif" };
         public const string PrivacyHelp = "映像や音声が来ないときは、端末の設定でこのアプリにカメラとマイクを許可してください。";

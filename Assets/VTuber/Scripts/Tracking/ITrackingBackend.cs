@@ -47,7 +47,7 @@ namespace VTuber.Tracking
             false;
 #endif
 
-        public static bool MeshAvailable => false;
+        public static bool MeshAvailable => MeshBackend.Supported;
 
         // The backend that is really used for a setting: Vision on macOS unless chosen otherwise, the mesh models elsewhere.
         public static TrackingBackendKind Resolve(TrackingBackendKind wanted)
@@ -61,7 +61,7 @@ namespace VTuber.Tracking
 #if UNITY_EDITOR_OSX || (UNITY_STANDALONE_OSX && !UNITY_EDITOR)
             if (kind == TrackingBackendKind.Vision) return new VisionBackend();
 #endif
-            return null;
+            return new MeshBackend();
         }
 
         public static string Label(TrackingBackendKind kind) => kind == TrackingBackendKind.Vision ? "Apple Vision" : "MediaPipe（GPU）";
