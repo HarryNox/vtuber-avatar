@@ -1,0 +1,149 @@
+import { engineInit } from './assets';
+import { createEngine, type Engine } from './engine';
+import type { EngineResult, EngineRole, FrameOptions, FromWorker, PoseModel, ToWorker } from './raw';
+
+const INIT_TIMEOUT = 60_000;
+/** この時間だけ返事が無ければ、ワーカーが止まったとみなす。 */
+const STALL_TIMEOUT = 15_000;
+const MAX_ERRORS = 10;
+
+/** 認識エンジン 1 つ。ふだんはワーカーで動かし、使えない環境では画面側で動かす。 */
+export class EngineHost {
+  busy = false;
+  onWorker = true;
+  /** 止まって使えなくなったか。 */
+  failed = false;
+  onResult: (r: EngineResult) => void = () => undefined;
+
+  private worker: Worker | null = null;
+  private engine: Engine | null = null;
+  private sentAt = 0;
+  private errors = 0;
+  private closed = false;
+
+  private constructor(readonly role: EngineRole) {}
+
+  static async create(role: EngineRole, pose: PoseModel, base: string, forceMain = false): Promise<EngineHost> {
+    const host = new EngineHost(role);
+    if (!forceMain && typeof Worker !== 'undefined' && workerCanRender()) {
+      try {
+        const init = await engineInit(role, pose, base, true);
+        await host.startWorker({ type: 'init', init });
+        return host;
+      } catch (e) {
+        console.warn('ワーカーで認識を始められないため、画面側で動かします:', e);
+        host.worker?.terminate();
+        host.worker = null;
+      }
+    }
+    host.onWorker = false;
+    const init = await engineInit(role, pose, base, false);
+    try {
+      host.engine = await createEngine(init);
+    } catch (e) {
+      console.warn('GPU で認識を始められないため、CPU で動かします:', e);
+      host.engine = await createEngine({ ...init, delegate: 'CPU' });
+    }
+    return host;
+  }
+
+  private startWorker(message: ToWorker): Promise<void> {
+    const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+    this.worker = worker;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('ワーカーの準備が時間内に終わりません')), INIT_TIMEOUT);
+      let ready = false;
+      worker.addEventListener('message', (event: MessageEvent<FromWorker>) => {
+        const m = event.data;
+        if (!ready) {
+          clearTimeout(timer);
+          if (m.type === 'ready') {
+            ready = true;
+            resolve();
+          } else {
+            reject(new Error(m.type === 'error' ? m.message : '想定外の返事'));
+          }
+          return;
+        }
+        this.busy = false;
+        if (this.closed) return;
+        if (m.type === 'result') {
+          this.errors = 0;
+          this.onResult(m.result);
+        } else if (m.type === 'error') {
+          this.countError(m.message);
+        }
+      });
+      worker.addEventListener('error', (e) => {
+        clearTimeout(timer);
+        reject(new Error(e.message || 'ワーカーを読み込めません'));
+        if (ready) this.failed = true;
+      });
+      worker.postMessage(message);
+    });
+  }
+
+  private countError(message: string): void {
+    if (this.errors++ === 0) console.warn('認識でエラーが起きました:', message);
+    if (this.errors >= MAX_ERRORS) this.failed = true;
+  }
+
+  /** 映像を 1 枚送る。まだ前の 1 枚を処理していれば捨てる（古い映像を溜めて遅れるより良い）。 */
+  async submit(video: HTMLVideoElement, targetWidth: number, time: number, options: FrameOptions): Promise<void> {
+    if (this.closed || this.failed) return;
+    if (this.busy) {
+      if (time - this.sentAt > STALL_TIMEOUT) this.failed = true;
+      return;
+    }
+    this.busy = true;
+    this.sentAt = time;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const scale = Math.min(1, targetWidth / Math.max(vw, vh));
+    const width = Math.round(vw * scale), height = Math.round(vh * scale);
+    try {
+      const bitmap = scale < 1
+        ? await createImageBitmap(video, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' })
+        : await createImageBitmap(video);
+      if (this.closed) {
+        bitmap.close();
+        return;
+      }
+      if (this.worker) {
+        const message: ToWorker = { type: 'frame', bitmap, width, height, time, options };
+        this.worker.postMessage(message, [bitmap]);
+        return;
+      }
+      try {
+        const result = this.engine?.process(bitmap, width, height, time, options);
+        this.errors = 0;
+        if (result) this.onResult(result);
+      } finally {
+        bitmap.close();
+        this.busy = false;
+      }
+    } catch (e) {
+      this.busy = false;
+      this.countError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.worker?.terminate();
+    this.worker = null;
+    this.engine?.close();
+    this.engine = null;
+  }
+}
+
+/** MediaPipe はワーカーの中で WebGL2 を使う。 */
+function workerCanRender(): boolean {
+  if (typeof OffscreenCanvas === 'undefined') return false;
+  try {
+    const gl = new OffscreenCanvas(1, 1).getContext('webgl2');
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return gl !== null;
+  } catch {
+    return false;
+  }
+}
