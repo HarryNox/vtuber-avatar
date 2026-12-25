@@ -97,7 +97,7 @@ namespace VTuber.Tracking
         }
 
         // Writes the FaceLayout buffer (preview and statistics) and the observation.
-        public static void Observe(Vector3[] points, float[] raw, float presence, int width, int height, float[] buffer, ref FaceObservation o)
+        public static void Observe(Vector3[] points, float[] raw, float presence, int width, int height, float[] buffer, EyeClosing eyeA, EyeClosing eyeB, ref FaceObservation o)
         {
             float x0 = float.MaxValue, x1 = float.MinValue, y0 = float.MaxValue, y1 = float.MinValue, margin = float.MaxValue;
             for (int r = 0; r < Regions.Length; r++)
@@ -139,15 +139,34 @@ namespace VTuber.Tracking
             o.Yaw = yaw * Mathf.Rad2Deg;
             o.Pitch = pitch * Mathf.Rad2Deg;
             o.Roll = roll * Mathf.Rad2Deg;
-            o.EyeLeft = Openness(o.EyeLeft, Blend(raw, BlinkA));
-            o.EyeRight = Openness(o.EyeRight, Blend(raw, BlinkB));
+            o.EyeLeft = eyeA.Deepen(Openness(o.EyeLeft, Blend(raw, BlinkA)), o.Time);
+            o.EyeRight = eyeB.Deepen(Openness(o.EyeRight, Blend(raw, BlinkB)), o.Time);
             o.MouthOpen *= MouthScale;
         }
 
-        // The shape of the lids and the blink score of the network, half each: they fail on different pictures. The factors
-        // bring both to the scale of Apple Vision's outlines, which the thresholds of FaceSolver are made for.
-        static float Openness(float lids, float blink) => 0.5f * (0.55f * lids + 0.058f) + 0.1f * (1f - blink);
+        // The shape of the lids and the blink score of the network: they fail on different pictures. The factors bring both to
+        // the scale of Apple Vision's outlines, which the thresholds of FaceSolver are made for.
+        static float Openness(float lids, float blink) => 0.6f * (0.55f * lids + 0.058f) + 0.08f * (1f - blink);
 
         static float Blend(float[] raw, int shape) => raw[BlendAt + shape];
+    }
+
+    // In a quick blink the mesh closes the eye only part of the way. What an eye lost against its widest opening of the last
+    // moments counts more, so that quick closings become full ones while slow ones, as when looking down, stay as they are.
+    public sealed class EyeClosing
+    {
+        const float Gain = 1.2f, HoldSeconds = 0.18f, Ignored = 0.22f;
+        float _widest = float.NaN;
+        double _time;
+
+        public void Reset() => _widest = float.NaN;
+
+        public float Deepen(float openness, double time)
+        {
+            float dt = Mathf.Clamp((float)(time - _time), 0f, HoldSeconds);
+            _time = time;
+            _widest = float.IsNaN(_widest) ? openness : Mathf.Max(openness, Mathf.Lerp(_widest, openness, dt / HoldSeconds));
+            return Mathf.Max(0f, openness - Gain * Mathf.Max(0f, _widest * (1f - Ignored) - openness));
+        }
     }
 }

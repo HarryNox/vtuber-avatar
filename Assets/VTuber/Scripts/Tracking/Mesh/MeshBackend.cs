@@ -66,6 +66,7 @@ namespace VTuber.Tracking
 
         readonly Stack<Job> _freeFaceJobs = new Stack<Job>();
         readonly Vector3[] _points = new Vector3[MeshFace.PointCount];
+        readonly EyeClosing _eyeA = new EyeClosing(), _eyeB = new EyeClosing();
         readonly float[] _buffer = new float[FaceLayout.BufferSize];
         FaceObservation _observation;
         Region _faceRegion, _lastFace;
@@ -163,6 +164,8 @@ namespace VTuber.Tracking
             _generation++;
             _faceFollowed = _faceFound = _hadFace = false;
             _faceSearch = _faceRound = 0;
+            _eyeA.Reset();
+            _eyeB.Reset();
             _bodyFollowed = _poseFound = false;
             foreach (var hand in _hands) hand.Active = false;
             _lastPalm = _lastDepth = -1;
@@ -315,8 +318,8 @@ namespace VTuber.Tracking
             _hadFace = true;
             Array.Clear(_buffer, 0, _buffer.Length);
             FillMeasurements(job);
-            _observation = default;
-            MeshFace.Observe(_points, job.Result, presence, job.Width, job.Height, _buffer, ref _observation);
+            _observation = new FaceObservation { Time = job.Time };
+            MeshFace.Observe(_points, job.Result, presence, job.Width, job.Height, _buffer, _eyeA, _eyeB, ref _observation);
             PublishFace(job);
             return true;
         }

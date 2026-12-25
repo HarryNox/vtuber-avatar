@@ -42,7 +42,9 @@ namespace VTuber.Tracking
             {
                 int b = i * Stride, w = WorldAt + i * 3;
                 var p = region.Map(raw[b] / size, raw[b + 1] / size);
-                _picture[i] = new Vector3(p.x, pictureHeight - p.y, Sigmoid(raw[b + 3]) * Sigmoid(raw[b + 4]));
+                float visible = Sigmoid(raw[b + 3]), inside = Sigmoid(raw[b + 4]);
+                bool elbow = i == LeftElbow || i == RightElbow;
+                _picture[i] = new Vector3(p.x, pictureHeight - p.y, elbow ? ElbowConfidence(visible, inside) : visible * inside);
                 _world[i] = new Vector3(cos * raw[w] - sin * raw[w + 1], -(sin * raw[w] + cos * raw[w + 1]), -raw[w + 2]);
             }
             next = Around(region.Map(raw[AuxCenter * Stride] / size, raw[AuxCenter * Stride + 1] / size),
@@ -75,8 +77,8 @@ namespace VTuber.Tracking
             j[(int)BodyJoint.LeftShoulder] = _picture[LeftShoulder];
             j[(int)BodyJoint.RightShoulder] = _picture[RightShoulder];
             j[(int)BodyJoint.Neck] = Middle(_picture[LeftShoulder], _picture[RightShoulder]);
-            j[(int)BodyJoint.LeftElbow] = Elbow(_picture[LeftElbow]);
-            j[(int)BodyJoint.RightElbow] = Elbow(_picture[RightElbow]);
+            j[(int)BodyJoint.LeftElbow] = _picture[LeftElbow];
+            j[(int)BodyJoint.RightElbow] = _picture[RightElbow];
             j[(int)BodyJoint.LeftWrist] = _picture[LeftWrist];
             j[(int)BodyJoint.RightWrist] = _picture[RightWrist];
             j[(int)BodyJoint.LeftHip] = _picture[LeftHip];
@@ -88,8 +90,9 @@ namespace VTuber.Tracking
             j[(int)BodyJoint.RightAnkle] = _picture[RightAnkle];
         }
 
-        // The model calls an elbow behind the other arm or the body hidden, but still places it well (from about 0.3 on).
-        static Vector3 Elbow(Vector3 p) => new Vector3(p.x, p.y, Mathf.Min(1f, p.z * 1.5f));
+        // The model calls an elbow behind the other arm or the body hidden, but still places it well. How sure it is that the
+        // elbow is inside the picture tells good places from wrong ones much better.
+        static float ElbowConfidence(float visible, float inside) => Mathf.Min(1f, 1.5f * inside * inside * inside * Mathf.Pow(visible, 0.15f));
 
         static Vector3 Middle(Vector3 a, Vector3 b) => new Vector3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, Mathf.Min(a.z, b.z));
 

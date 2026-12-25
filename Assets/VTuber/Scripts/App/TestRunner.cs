@@ -166,22 +166,35 @@ namespace VTuber.App
             var ui = GetComponent<SettingsUI>();
             for (int f = 0; f < 150; f++) yield return null;
             Log("ui font: " + SettingsUI.FontSource);
+            foreach (var size in Arg("-vtUiSizes", "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var wh = size.Split('x');
+                Screen.SetResolution(int.Parse(wh[0]), int.Parse(wh[1]), FullScreenMode.Windowed);
+                for (int f = 0; f < 30; f++) yield return null;
+                Log($"ui layout {Screen.width}x{Screen.height}: {ui.DescribeLayout()}");
+                yield return UiShot($"ui_{size}");
+            }
             for (int tab = 0; tab < SettingsUI.TabCount; tab++)
             {
                 ui.Tab = tab;
                 ui.ScrollY = ArgF("-vtUiScroll", 0f);
-                for (int f = 0; f < 12; f++) yield return null;
-                yield return new WaitForEndOfFrame();
-                var tex = ScreenCapture.CaptureScreenshotAsTexture();
-                if (tex == null)
-                {
-                    Log($"ui shot tab={tab} failed");
-                    continue;
-                }
-                File.WriteAllBytes(Path.Combine(_out, $"ui_tab{tab}.png"), tex.EncodeToPNG());
-                Log($"ui shot tab={tab} size={tex.width}x{tex.height}");
-                Destroy(tex);
+                yield return UiShot($"ui_tab{tab}");
             }
+        }
+
+        IEnumerator UiShot(string name)
+        {
+            for (int f = 0; f < 12; f++) yield return null;
+            yield return new WaitForEndOfFrame();
+            var tex = ScreenCapture.CaptureScreenshotAsTexture();
+            if (tex == null)
+            {
+                Log($"ui shot {name} failed");
+                yield break;
+            }
+            File.WriteAllBytes(Path.Combine(_out, name + ".png"), tex.EncodeToPNG());
+            Log($"ui shot {name} size={tex.width}x{tex.height}");
+            Destroy(tex);
         }
 
         // Receives our own output the way OBS does (Syphon or Spout), compares it with what was sent and saves it.

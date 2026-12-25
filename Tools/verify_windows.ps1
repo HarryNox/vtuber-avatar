@@ -1,7 +1,7 @@
 # Checks the Windows build on a real PC and writes the measured results to check-result.txt.
 #   powershell -ExecutionPolicy Bypass -File verify_windows.ps1 -App C:\path\VTuberAvatar.exe -Vrm model.vrm [-Video face.mp4] [-Camera]
 # The video part never opens a camera. With -Camera the app also opens the first camera of the PC, virtual ones included,
-# and a person has to be in front of it. Windows open and close by themselves (about 1 minute, 4 with the camera).
+# and a person has to be in front of it. Windows open and close by themselves (about 2 minutes, 5 with the camera).
 param(
     [Parameter(Mandatory = $true)][string]$App,
     [Parameter(Mandatory = $true)][string]$Vrm,
@@ -37,10 +37,11 @@ function Check([string]$name, [bool]$ok, [string]$detail) {
 function Quoted([string[]]$items) { return ($items | ForEach-Object { if ($_ -match "\s") { '"' + $_ + '"' } else { $_ } }) -join " " }
 
 # Runs the verification mode and returns its folder.
-function Measure-App([string]$name, [string[]]$options, [int]$limit) {
+function Measure-App([string]$name, [string[]]$options, [int]$limit, [switch]$Window) {
     $dir = Join-Path $Out $name
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $all = @("-batchmode", "-vtTest", "-vtOut", $dir, "-vtSettings", (Join-Path $dir "settings.json"), "-logFile", (Join-Path $dir "player.log"), "-vtVrm", $Vrm) + $options
+    $mode = if ($Window) { @("-screen-fullscreen", "0") } else { @("-batchmode") }
+    $all = $mode + @("-vtTest", "-vtOut", $dir, "-vtSettings", (Join-Path $dir "settings.json"), "-logFile", (Join-Path $dir "player.log"), "-vtVrm", $Vrm) + $options
     $p = Start-Process -FilePath $App -ArgumentList (Quoted $all) -PassThru
     $null = $p.Handle
     $done = $p.WaitForExit($limit * 1000)
@@ -81,6 +82,13 @@ if ($Video) {
         $ok = [double]$g[2].Value -gt 5 -and [math]::Abs([double]$g[1].Value - [double]$g[2].Value) -lt 1 -and [double]$g[3].Value -lt 3
         Check "spout transparency" $ok ("clear pixels sent {0}%, received {1}%, alpha differs in {2}% of the pixels" -f $g[1].Value, $g[2].Value, $g[3].Value)
     } else { Check "spout transparency" $false "the app did not receive its own Spout output" }
+
+    Say "--- settings panel in small windows (a window changes its size for about 20 seconds)"
+    $sizes = "1280x720", "1700x500", "900x600", "700x940", "640x480", "600x800"
+    $dir = Measure-App "panel" @("-vtVideo", $Video, "-vtRealtime", "1", "-vtUiShots", "1", "-vtUiSizes", ($sizes -join ",")) 120 -Window
+    $layouts = @(Select-String -Path (Join-Path $dir "test.log") -Pattern "^ui layout" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line })
+    $good = @($layouts | Where-Object { $_ -match "overlap=False inside=True" })
+    Check "panel beside or below the avatar" ($layouts.Count -eq $sizes.Count -and $good.Count -eq $sizes.Count) "$($good.Count) of $($sizes.Count) window sizes"
 }
 
 if ($Camera) {
@@ -132,13 +140,13 @@ if ($Camera) {
 # The files that go with the report, without pictures from the camera.
 $pack = Join-Path $Out "check-files"
 New-Item -ItemType Directory -Force $pack | Out-Null
-foreach ($name in "video", "camera") {
+foreach ($name in "video", "panel", "camera") {
     $from = Join-Path $Out $name
     if (-not (Test-Path $from)) { continue }
     foreach ($file in "log.csv", "test.log", "player.log") {
         if (Test-Path (Join-Path $from $file)) { Set-Content -Path (Join-Path $pack "$name-$file") -Value (Clean (Get-Content (Join-Path $from $file) -Raw -Encoding UTF8)) -Encoding UTF8 }
     }
-    Get-ChildItem $from -Filter "spout_*.png" | ForEach-Object { Copy-Item $_.FullName (Join-Path $pack "$name-$($_.Name)") }
+    Get-ChildItem $from | Where-Object { $_.Name -match "^(spout|ui)_.*\.png$" } | ForEach-Object { Copy-Item $_.FullName (Join-Path $pack "$name-$($_.Name)") }
 }
 foreach ($log in @($log1, $log2, $log3 | Where-Object { $_ })) { Set-Content -Path (Join-Path $pack ([IO.Path]::GetFileName($log))) -Value (Clean (Get-Content $log -Raw -Encoding UTF8)) -Encoding UTF8 }
 Say $(if ($script:failed) { "RESULT: $($script:failed) checks failed" } else { "RESULT: all checks passed" })

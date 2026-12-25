@@ -39,9 +39,55 @@ namespace VTuber.App
         float _deviceRefresh;
 
         float _screenW, _screenH;
+        Rect _status;
+
+        const float Gap = 10f, PanelWidth = 420f, MinPanelWidth = 320f, MinPanelHeight = 240f;
 
         // Follows the display's scaling, but never so large that the panel does not fit into a small window.
-        float Scale => Mathf.Min(Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / Platform.NormalDpi), Mathf.Max(1f, Screen.height / 560f));
+        float Scale
+        {
+            get
+            {
+                float wanted = Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / Platform.NormalDpi);
+                float tiny = Mathf.Clamp(Mathf.Min(Screen.width / 560f, Screen.height / 420f), 0.6f, 1f);
+                return Mathf.Min(wanted, Mathf.Max(tiny, Mathf.Min(Screen.width / 640f, Screen.height / 560f)));
+            }
+        }
+
+        // Where the avatar and the open panel go: side by side, or in a narrow window one above the other when that leaves more
+        // room for the avatar.
+        public static void Arrange(float width, float height, float aspect, out Rect view, out Rect panel)
+        {
+            float side = Mathf.Clamp(width * 0.6f - 2f * Gap, MinPanelWidth, PanelWidth);
+            view = new Rect(0f, 0f, width - side - 2f * Gap, height);
+            panel = new Rect(width - side - Gap, Gap, side, height - 2f * Gap);
+            if (side >= PanelWidth && view.width > width * 0.4f) return;
+            float below = Mathf.Max(MinPanelHeight, Mathf.Min(height * 0.6f, height - width / aspect - 2f * Gap));
+            var above = new Rect(0f, 0f, width, height - below - 2f * Gap);
+            if (Fit(above, aspect).width <= Fit(view, aspect).width) return;
+            view = above;
+            panel = new Rect(Gap, height - below - Gap, width - 2f * Gap, below);
+        }
+
+        // The largest picture of the given shape in the middle of the area.
+        static Rect Fit(Rect area, float aspect)
+        {
+            float w = Mathf.Max(1f, Mathf.Min(area.width, area.height * aspect)), h = w / aspect;
+            return new Rect(area.center.x - w * 0.5f, area.center.y - h * 0.5f, w, h);
+        }
+
+        float OutputAspect => _app.Output.Output != null ? (float)_app.Output.Output.width / _app.Output.Output.height : 16f / 9f;
+
+        // In pixels, for the test of the layout.
+        public string DescribeLayout()
+        {
+            float scale = Scale, sw = Screen.width / scale, sh = Screen.height / scale;
+            Arrange(sw, sh, OutputAspect, out var view, out var panel);
+            var picture = Fit(view, OutputAspect);
+            bool inside = panel.xMin >= 0f && panel.yMin >= 0f && panel.xMax <= sw && panel.yMax <= sh && view.width > 0f && view.height > 0f;
+            return $"scale {scale:0.00} avatar {picture.width * scale:0}x{picture.height * scale:0} panel {panel.width * scale:0}x{panel.height * scale:0} " +
+                $"overlap={picture.Overlaps(panel) || _status.Overlaps(panel)} inside={inside}";
+        }
 
         void Awake()
         {
@@ -125,15 +171,17 @@ namespace VTuber.App
             EnsureStyles();
             _screenW = Screen.width;
             _screenH = Screen.height;
-            DrawPreview();
-
             float scale = Scale;
             var saved = GUI.matrix;
-            GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
             float sw = _screenW / scale, sh = _screenH / scale;
+            Rect view = new Rect(0f, 0f, sw, sh), area = default;
+            if (_panelOpen) Arrange(sw, sh, OutputAspect, out view, out area);
 
-            DrawStatus(sw, sh);
-            if (_app.Settings.showCameraPreview) DrawCameraPreview(sw, sh);
+            DrawPreview(new Rect(view.x * scale, view.y * scale, view.width * scale, view.height * scale));
+            GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+            // The button that opens the panel sits in the upper right corner.
+            DrawStatus(_panelOpen ? view.width - 16f : Mathf.Min(sw * 0.6f, sw - 152f));
+            if (_app.Settings.showCameraPreview) DrawCameraPreview(view);
 
             if (!_panelOpen)
             {
@@ -141,8 +189,6 @@ namespace VTuber.App
             }
             else
             {
-                float width = Mathf.Min(420f, sw - 20f);
-                var area = new Rect(sw - width - 10, 10, width, sh - 20);
                 GUI.Box(area, GUIContent.none, _box);
                 GUILayout.BeginArea(new Rect(area.x + 12, area.y + 10, area.width - 24, area.height - 20));
                 GUILayout.BeginHorizontal();
@@ -171,16 +217,13 @@ namespace VTuber.App
 
             if (!string.IsNullOrEmpty(_app.Notice))
             {
-                float areaW = sw;
-                if (_panelOpen)
-                {
-                    float panel = Mathf.Min(420f, sw - 20f) + 20f;
-                    if (sw - panel > sw * 0.4f) areaW = sw - panel;
-                }
+                float areaW = view.width;
                 var content = new GUIContent(_app.Notice);
                 float w = Mathf.Min(_notice.CalcSize(content).x + 20f, areaW - 20f);
                 float h = Mathf.Max(44f, _notice.CalcHeight(content, w));
-                GUI.Label(new Rect((areaW - w) * 0.5f, 64f, w, h), content, _notice);
+                // Above the panel of a narrow window, the upper part is the avatar's face.
+                float y = view.height < sh ? view.height - h - 8f : 64f;
+                GUI.Label(new Rect((areaW - w) * 0.5f, y, w, h), content, _notice);
             }
             GUI.matrix = saved;
         }
@@ -192,24 +235,15 @@ namespace VTuber.App
             if (GUI.changed) _app.ApplySettings();
         }
 
-        void DrawPreview()
+        void DrawPreview(Rect area)
         {
             var rt = _app.Output.Output;
             if (rt == null || Event.current.type != EventType.Repaint) return;
-            float aspect = (float)rt.width / rt.height;
-            float areaW = _screenW;
-            if (_panelOpen)
-            {
-                float panel = (Mathf.Min(420f, _screenW / Scale - 20f) + 20f) * Scale;
-                if (_screenW - panel > _screenW * 0.4f) areaW = _screenW - panel;
-            }
-            float w = areaW, h = areaW / aspect;
-            if (h > _screenH) { h = _screenH; w = h * aspect; }
-            var r = new Rect((areaW - w) * 0.5f, (_screenH - h) * 0.5f, w, h);
+            var r = Fit(area, (float)rt.width / rt.height);
             GUI.DrawTexture(new Rect(0, 0, _screenW, _screenH), _white, ScaleMode.StretchToFill, false, 0, new Color(0.05f, 0.05f, 0.06f), 0, 0);
             if (_app.Output.Transparent && _preview != null)
             {
-                _preview.SetFloat("_CheckerSize", 16f * rt.width / Mathf.Max(1f, w));
+                _preview.SetFloat("_CheckerSize", 16f * rt.width / Mathf.Max(1f, r.width));
                 Graphics.DrawTexture(r, rt, _preview);
             }
             else
@@ -218,7 +252,7 @@ namespace VTuber.App
             }
         }
 
-        void DrawStatus(float sw, float sh)
+        void DrawStatus(float maxWidth)
         {
             var t = _app.Tracker;
             string face = t.SourceKind == FaceSourceKind.None ? "カメラ停止中"
@@ -233,17 +267,19 @@ namespace VTuber.App
             if (!string.IsNullOrEmpty(t.Status)) text += "\n⚠ " + t.Status;
             if (!string.IsNullOrEmpty(_app.LipSync.Status)) text += "\n⚠ " + _app.LipSync.Status;
             if (!_app.Avatar.HasAvatar && !_app.Avatar.Loading) text += "\nVRMが読み込まれていません。「アバター」タブの「VRMを開く」から選んでください";
-            var size = _small.CalcSize(new GUIContent(text));
-            GUI.Box(new Rect(8, 8, Mathf.Min(size.x + 20, sw * 0.6f), size.y + 12), GUIContent.none, _box);
-            GUI.Label(new Rect(18, 14, sw * 0.6f, size.y + 4), text, _small);
+            var content = new GUIContent(text);
+            float w = Mathf.Min(_hint.CalcSize(content).x + 4f, maxWidth - 20f), h = _small.CalcHeight(content, w);
+            _status = new Rect(8f, 8f, w + 20f, h + 12f);
+            GUI.Box(_status, GUIContent.none, _box);
+            GUI.Label(new Rect(18f, 14f, w, h + 4f), content, _small);
         }
 
-        void DrawCameraPreview(float sw, float sh)
+        void DrawCameraPreview(Rect view)
         {
             var tex = _app.Tracker.SourceTexture;
             if (tex == null || tex.width < 16) return;
-            float w = Mathf.Min(260f, sw * 0.25f), h = w * tex.height / tex.width;
-            var r = new Rect(10, sh - h - 10, w, h);
+            float w = Mathf.Min(260f, view.width * 0.25f), h = w * tex.height / tex.width;
+            var r = new Rect(10, view.yMax - h - 10, w, h);
             bool mirror = _app.Settings.mirror;
             GUI.DrawTextureWithTexCoords(r, tex, mirror ? new Rect(1, 0, -1, 1) : new Rect(0, 0, 1, 1));
             if (Event.current.type != EventType.Repaint) return;

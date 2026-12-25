@@ -163,8 +163,12 @@ namespace VTuber.Editor
 
         public void OnPostprocessBuild(BuildReport report)
         {
-            if (report.summary.platform != BuildTarget.StandaloneOSX) return;
             string app = report.summary.outputPath;
+            bool mac = report.summary.platform == BuildTarget.StandaloneOSX;
+            var left = BuildPaths.Remove(mac ? app : Path.GetDirectoryName(app), out int cleaned);
+            if (left.Count > 0) throw new BuildFailedException("the build still names the folder it was made in: " + string.Join(", ", left.Select(Path.GetFileName)));
+            Debug.Log($"[VTuber] folder names removed from {cleaned} files");
+            if (!mac) return;
             string plist = Path.Combine(app, "Contents/Info.plist");
             if (!File.Exists(plist)) return;
             SetPlist(plist, "NSCameraUsageDescription", CameraUsage);
