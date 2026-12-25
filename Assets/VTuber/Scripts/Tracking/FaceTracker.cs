@@ -1,28 +1,22 @@
 using System;
 using System.Collections;
-using System.Threading;
-using Unity.Collections;
 using UnityEngine;
-using UnityEngine.Rendering;
 using UnityEngine.Video;
 
 namespace VTuber.Tracking
 {
     public enum FaceSourceKind { None, Camera, Video, ImageSequence }
 
+    // Delivers the pictures of the camera (or of a test video) to the tracking backend and exposes its results.
     public sealed class FaceTracker : MonoBehaviour
     {
-        // Vision gets the camera picture scaled to this width: enough for a face at a normal distance, and the scaling
-        // averages away part of the sensor noise. A small (distant) face gets a wider picture, up to the camera's width.
-        const int AnalysisWidth = 640;
-        const int MaxAnalysisWidth = 1280;
-        const float MinEyeDistance = 40f;
+        const int MinPictureWidth = 640;
 
         public FaceSourceKind SourceKind { get; private set; }
         public string SourceName { get; private set; } = "";
-        public string Status { get; private set; } = "";
+        public string Status => _status.Length > 0 || _backend == null ? _status : _backend.Status;
         public float TrackingFps { get; private set; }
-        public float ProcessMs { get; private set; }
+        public float ProcessMs => _results.ProcessMs;
         public TrackingStats Stats { get; private set; }
         public int CameraWidth => _webcam != null ? _webcam.width : 0;
         public int CameraHeight => _webcam != null ? _webcam.height : 0;
@@ -39,6 +33,7 @@ namespace VTuber.Tracking
         public bool VideoFinished { get; private set; }
         public bool VideoFollowsGameTime { get; set; }
         public bool Synchronous { get; set; }
+        public TrackingBackendKind BackendKind => _backend != null ? _backend.Kind : TrackingBackends.Resolve(_wantedBackend);
 
         WebCamTexture _webcam;
         VideoPlayer _video;
@@ -49,34 +44,12 @@ namespace VTuber.Tracking
         int _imageIndex;
         Texture2D _imageTexture;
 
-        Thread _worker;
-        readonly AutoResetEvent _signal = new AutoResetEvent(false);
-        readonly ManualResetEvent _processed = new ManualResetEvent(false);
-        volatile bool _running;
-        volatile bool _readbackInFlight;
-        volatile bool _workerBusy;
+        readonly FaceResults _results = new FaceResults();
+        ITrackingBackend _backend;
+        TrackingBackendKind _wantedBackend;
+        string _status = "";
         bool _newFrame;
-        readonly object _pixelLock = new object();
-        byte[] _readyPixels;
-        int _readyWidth, _readyHeight;
-        double _readyTime;
-        bool _readyValid;
-        int _requestWidth, _requestHeight;
-        double _requestTime;
-        byte[] _pixels;
-        int _pixelWidth, _pixelHeight;
-        double _pixelTime;
-        Action<AsyncGPUReadbackRequest> _onReadback;
-        FaceObservation _workObservation;
 
-        readonly object _lock = new object();
-        readonly float[] _workOutput = new float[NativeFace.HeaderSize + NativeFace.RegionCount * NativeFace.RegionStride];
-        readonly float[] _landmarks = new float[NativeFace.HeaderSize + NativeFace.RegionCount * NativeFace.RegionStride];
-        FaceObservation _latest;
-        int _sequence;
-        int _landmarkWidth, _landmarkHeight;
-
-        int _fpsCount;
         float _fpsTimer;
         int _cameraFrames;
         float _statsTimer, _statsLogTimer;
@@ -84,20 +57,34 @@ namespace VTuber.Tracking
         bool _cameraRetried;
         int _cameraRequestWidth, _cameraRequestHeight, _cameraRequestFps;
         string _cameraRequestName;
-        int _analysisWidth = AnalysisWidth;
-        int _smallFaceFrames, _largeFaceFrames;
-        volatile bool _resetNative = true;
-        readonly TrackingStatsWindow _statsWindow = new TrackingStatsWindow(900);
-        bool _nativeOk = true;
         bool _videoReleasedForQuit;
 
         void OnEnable()
         {
-            _running = true;
-            _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "FaceTracker" };
-            _worker.Start();
-            Body.Start();
             Application.wantsToQuit += ReleaseVideoBeforeQuit;
+        }
+
+        // Chooses what analyses the pictures. Can be called at any time; the picture source keeps running.
+        public void UseBackend(TrackingBackendKind wanted)
+        {
+            _wantedBackend = wanted;
+            if (_backend != null && _backend.Kind != TrackingBackends.Resolve(wanted)) StopBackend(1000);
+            EnsureBackend();
+        }
+
+        void EnsureBackend()
+        {
+            if (_backend != null || _videoReleasedForQuit) return;
+            _backend = TrackingBackends.Create(TrackingBackends.Resolve(_wantedBackend));
+            _backend?.Start(_results, Body);
+        }
+
+        void StopBackend(int timeoutMs)
+        {
+            _backend?.Stop(timeoutMs);
+            _backend = null;
+            _results.Clear();
+            Body.Clear();
         }
 
         // A VideoPlayer still alive when the engine shuts down can hang the quit forever, so release it a few frames earlier.
@@ -105,9 +92,9 @@ namespace VTuber.Tracking
         {
             if (_videoReleasedForQuit) return true;
             _videoReleasedForQuit = true;
-            // Vision requests still running on the worker threads while the engine shuts down can hang the quit:
-            // let them finish now, while everything is still alive.
-            StopWorkers(3000);
+            // Requests still running on worker threads while the engine shuts down can hang the quit: let them finish now,
+            // while everything is still alive.
+            StopBackend(3000);
             if (_video == null) return true;
             StopSource();
             StartCoroutine(QuitAfterVideoReleased());
@@ -124,24 +111,13 @@ namespace VTuber.Tracking
         void OnDisable()
         {
             Application.wantsToQuit -= ReleaseVideoBeforeQuit;
-            StopWorkers(500);
+            StopBackend(500);
             StopSource();
-        }
-
-        void StopWorkers(int timeoutMs)
-        {
-            _running = false;
-            _signal.Set();
-            Body.Stop(timeoutMs);
-            _worker?.Join(timeoutMs);
-            _worker = null;
         }
 
         void OnDestroy()
         {
             if (_analysis != null) _analysis.Release();
-            _signal.Dispose();
-            _processed.Dispose();
         }
 
         public void StartCamera(string deviceName, int width, int height, int fps)
@@ -151,7 +127,7 @@ namespace VTuber.Tracking
             var devices = WebCamTexture.devices;
             if (devices.Length == 0)
             {
-                Status = "カメラが見つかりません";
+                _status = "カメラが見つかりません";
                 return;
             }
             string chosen = devices[0].name;
@@ -166,7 +142,7 @@ namespace VTuber.Tracking
             _cameraRequestHeight = height;
             _cameraRequestFps = fps;
             _cameraStartTime = Time.unscaledTime;
-            Status = _webcam.isPlaying ? "" : "カメラを開始できません（カメラの許可を確認してください）";
+            _status = _webcam.isPlaying ? "" : "カメラを開始できません（カメラの許可を確認してください）";
         }
 
         public void StartVideo(string path, bool loop)
@@ -183,12 +159,12 @@ namespace VTuber.Tracking
             if (VideoFollowsGameTime) _video.timeReference = VideoTimeReference.ExternalTime;
             _video.prepareCompleted += OnVideoPrepared;
             _video.loopPointReached += _ => VideoFinished = !loop;
-            _video.errorReceived += (_, msg) => Status = "動画エラー: " + msg;
+            _video.errorReceived += (_, msg) => _status = "動画エラー: " + msg;
             _video.Prepare();
             SourceKind = FaceSourceKind.Video;
             SourceName = System.IO.Path.GetFileName(path);
             VideoFinished = false;
-            Status = "";
+            _status = "";
         }
 
         void OnVideoPrepared(VideoPlayer vp)
@@ -214,7 +190,7 @@ namespace VTuber.Tracking
             SourceKind = FaceSourceKind.ImageSequence;
             SourceName = System.IO.Path.GetFileName(directory);
             VideoFinished = _images.Length == 0;
-            Status = "";
+            _status = "";
         }
 
         public void StopSource()
@@ -245,41 +221,16 @@ namespace VTuber.Tracking
             }
             _images = null;
             _lastVideoFrame = -1;
-            _resetNative = true;
-            _analysisWidth = AnalysisWidth;
-            _smallFaceFrames = _largeFaceFrames = 0;
-            _statsWindow.Clear();
-            Body.Reset();
+            _backend?.Reset();
+            _results.Clear();
+            Body.Clear();
             _newFrame = false;
-            lock (_pixelLock) _readyValid = false;
             SourceKind = FaceSourceKind.None;
-            lock (_lock)
-            {
-                _latest = default;
-                _sequence++;
-            }
         }
 
-        public bool TryGetLatest(ref int lastSequence, out FaceObservation observation)
-        {
-            lock (_lock)
-            {
-                observation = _latest;
-                if (_sequence == lastSequence) return false;
-                lastSequence = _sequence;
-                return true;
-            }
-        }
+        public bool TryGetLatest(ref int lastSequence, out FaceObservation observation) => _results.TryGetLatest(ref lastSequence, out observation);
 
-        public void CopyLandmarks(float[] destination, out int width, out int height)
-        {
-            lock (_lock)
-            {
-                Array.Copy(_landmarks, destination, Math.Min(destination.Length, _landmarks.Length));
-                width = _landmarkWidth;
-                height = _landmarkHeight;
-            }
-        }
+        public void CopyLandmarks(float[] destination, out int width, out int height) => _results.CopyLandmarks(destination, out width, out height);
 
         void Update()
         {
@@ -287,22 +238,22 @@ namespace VTuber.Tracking
             _fpsTimer += Time.unscaledDeltaTime;
             if (_fpsTimer >= 1f)
             {
-                TrackingFps = _fpsCount / _fpsTimer;
-                _fpsCount = 0;
+                TrackingFps = _results.TakeFrameCount() / _fpsTimer;
                 _fpsTimer = 0f;
             }
 
-            if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.isPlaying && Status.StartsWith("カメラを開始"))
-                Status = "";
+            if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.isPlaying && _status.StartsWith("カメラを開始"))
+                _status = "";
             UpdateCameraHealth();
             UpdateStats();
-            Body.Synchronous = Synchronous;
             Body.Update(Time.unscaledDeltaTime);
 
             if (_video != null && VideoFollowsGameTime && _video.isPlaying)
                 _video.externalReferenceTime += Time.deltaTime;
 
-            if (!_nativeOk) return;
+            EnsureBackend();
+            if (_backend == null) return;
+            _backend.Update();
             if (SourceKind == FaceSourceKind.Camera && _webcam != null && _webcam.didUpdateThisFrame && _webcam.width > 16)
             {
                 _newFrame = true;
@@ -316,8 +267,7 @@ namespace VTuber.Tracking
             else if (SourceKind == FaceSourceKind.ImageSequence && _imageIndex < _images.Length)
                 _newFrame = true;
 
-            if (!_newFrame || _readbackInFlight) return;
-            if (!Synchronous && _workerBusy && _readyValid) return;
+            if (!_newFrame || !_backend.CanAccept) return;
 
             Texture source = SourceTexture;
             if (SourceKind == FaceSourceKind.ImageSequence)
@@ -328,7 +278,7 @@ namespace VTuber.Tracking
             if (source == null) return;
             _newFrame = false;
 
-            int w = Mathf.Min(_analysisWidth, Mathf.Max(AnalysisWidth, source.width));
+            int w = Mathf.Min(_backend.PictureWidth, Mathf.Max(MinPictureWidth, source.width));
             int h = Mathf.Max(16, Mathf.RoundToInt(w * (float)source.height / source.width));
             if (_analysis == null || _analysis.width != w || _analysis.height != h)
             {
@@ -340,87 +290,7 @@ namespace VTuber.Tracking
             else
                 Graphics.Blit(source, _analysis);
 
-            _requestWidth = w;
-            _requestHeight = h;
-            _requestTime = Synchronous ? Time.timeAsDouble : Time.unscaledTimeAsDouble;
-            if (Synchronous)
-            {
-                var request = AsyncGPUReadback.Request(_analysis, 0, TextureFormat.RGBA32);
-                request.WaitForCompletion();
-                // Vision must not run on the main thread (it can wait on work that needs the main thread), so the worker
-                // processes the frame while this thread waits for it with a bound.
-                if (StoreReadback(request))
-                {
-                    _processed.Reset();
-                    _signal.Set();
-                    _processed.WaitOne(2000);
-                    Body.WaitSynchronous();
-                }
-            }
-            else
-            {
-                _readbackInFlight = true;
-                _onReadback ??= OnReadback;
-                AsyncGPUReadback.Request(_analysis, 0, TextureFormat.RGBA32, _onReadback);
-            }
-        }
-
-        void OnReadback(AsyncGPUReadbackRequest request)
-        {
-            _readbackInFlight = false;
-            if (_running && StoreReadback(request)) _signal.Set();
-        }
-
-        bool StoreReadback(AsyncGPUReadbackRequest request)
-        {
-            if (request.hasError) return false;
-            NativeArray<byte> data = request.GetData<byte>();
-            lock (_pixelLock)
-            {
-                if (_readyPixels == null || _readyPixels.Length != data.Length) _readyPixels = new byte[data.Length];
-                data.CopyTo(_readyPixels);
-                _readyWidth = _requestWidth;
-                _readyHeight = _requestHeight;
-                _readyTime = _requestTime;
-                _readyValid = true;
-            }
-            // The body pass works on the same picture.
-            Body.Submit(data, _requestWidth, _requestHeight, _requestTime);
-            return true;
-        }
-
-        bool TakeReady()
-        {
-            lock (_pixelLock)
-            {
-                if (!_readyValid) return false;
-                (_pixels, _readyPixels) = (_readyPixels, _pixels);
-                _pixelWidth = _readyWidth;
-                _pixelHeight = _readyHeight;
-                _pixelTime = _readyTime;
-                _readyValid = false;
-                return true;
-            }
-        }
-
-        // A face far from the camera covers few pixels and its landmarks get unreliable: give Vision a wider picture then.
-        void AdaptAnalysisWidth(in FaceObservation o)
-        {
-            if (!o.Found || !TrackingTuning.AdaptiveResolution) return;
-            // Only a face that stays small for half a second counts; single bad detections must not change the width.
-            float eye = o.EyeDistancePixels;
-            _smallFaceFrames = eye < MinEyeDistance ? _smallFaceFrames + 1 : 0;
-            _largeFaceFrames = eye > MinEyeDistance * 2.2f ? _largeFaceFrames + 1 : 0;
-            if (_smallFaceFrames >= 15 && _analysisWidth < MaxAnalysisWidth)
-            {
-                _analysisWidth = Mathf.Min(MaxAnalysisWidth, Mathf.CeilToInt(_analysisWidth * MinEyeDistance * 1.25f / Mathf.Max(eye, 8f) / 32f) * 32);
-                _smallFaceFrames = 0;
-            }
-            else if (_largeFaceFrames >= 15 && _analysisWidth > AnalysisWidth)
-            {
-                _analysisWidth = Mathf.Max(AnalysisWidth, Mathf.CeilToInt(_analysisWidth * MinEyeDistance * 1.6f / eye / 32f) * 32);
-                _largeFaceFrames = 0;
-            }
+            _backend.Submit(_analysis, Synchronous ? Time.timeAsDouble : Time.unscaledTimeAsDouble, Synchronous);
         }
 
         void UpdateCameraHealth()
@@ -454,7 +324,7 @@ namespace VTuber.Tracking
             CameraFps = _cameraFrames / _statsTimer;
             _cameraFrames = 0;
             _statsTimer = 0f;
-            Stats = _statsWindow.Summarize();
+            Stats = _results.Window.Summarize();
             _statsLogTimer += 1f;
             if (_statsLogTimer >= 60f && Stats.Frames > 0)
             {
@@ -468,60 +338,9 @@ namespace VTuber.Tracking
             var t = Stats;
             return $"tracking (last {t.Seconds:0}s, {t.Frames} frames): lost {t.LostRatio * 100f:0.0}%, landmark jitter {t.Jitter:0.00}% of eye distance, " +
                    $"face brightness {t.Brightness:0} gain {t.Gain:0.00} noise {t.Noise:0.0} smoothed {t.SmoothedRatio * 100f:0}%, quality {t.Quality:0.00}, " +
-                   $"analysis {_analysisWidth}px, camera {CameraWidth}x{CameraHeight} {CameraFps:0.0}fps, vision {ProcessMs:0.0}ms";
+                   $"analysis {(_analysis != null ? _analysis.width : 0)}px, camera {CameraWidth}x{CameraHeight} {CameraFps:0.0}fps, {BackendKind} {ProcessMs:0.0}ms";
         }
 
-        public string DebugState => $"results={_sequence} inFlight={_readbackInFlight} workerBusy={_workerBusy} ready={_readyValid} image={_imageIndex}";
-
-        void WorkerLoop()
-        {
-            while (_running)
-            {
-                _signal.WaitOne();
-                while (_running && TakeReady())
-                {
-                    _workerBusy = true;
-                    Process();
-                    _workerBusy = false;
-                }
-                _processed.Set();
-            }
-        }
-
-        unsafe void Process()
-        {
-            try
-            {
-                if (_resetNative)
-                {
-                    _resetNative = false;
-                    NativeFace.VT_ResetTracking();
-                    TrackingTuning.ApplyNative();
-                    _statsWindow.ResetHistory();
-                }
-                fixed (byte* p = _pixels)
-                fixed (float* o = _workOutput)
-                    NativeFace.VT_Process(p, _pixelWidth, _pixelHeight, 1, o, _workOutput.Length);
-                FaceObservation.Extract(_workOutput, _pixelWidth, _pixelHeight, ref _workObservation);
-                _workObservation.Time = _pixelTime;
-                _workObservation.LandmarkJitter = _statsWindow.Add(_workOutput, in _workObservation);
-                AdaptAnalysisWidth(in _workObservation);
-                lock (_lock)
-                {
-                    _latest = _workObservation;
-                    _sequence++;
-                    Array.Copy(_workOutput, _landmarks, _workOutput.Length);
-                    _landmarkWidth = _pixelWidth;
-                    _landmarkHeight = _pixelHeight;
-                }
-                ProcessMs = _workOutput[9];
-                Interlocked.Increment(ref _fpsCount);
-            }
-            catch (Exception e)
-            {
-                _nativeOk = false;
-                Status = "顔認識を初期化できません: " + e.Message;
-            }
-        }
+        public string DebugState => $"results={_results.Sequence} canAccept={_backend != null && _backend.CanAccept} image={_imageIndex}";
     }
 }

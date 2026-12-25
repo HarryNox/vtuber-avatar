@@ -157,11 +157,11 @@ namespace VTuber.Tracking
             }
         }
 
-        static int Count(float[] o, FaceRegion r) => (int)o[NativeFace.HeaderSize + (int)r * NativeFace.RegionStride];
+        static int Count(float[] o, FaceRegion r) => (int)o[FaceLayout.HeaderSize + (int)r * FaceLayout.RegionStride];
 
         static Vector2 Point(float[] o, FaceRegion r, int i)
         {
-            int b = NativeFace.HeaderSize + (int)r * NativeFace.RegionStride + 1 + i * 2;
+            int b = FaceLayout.HeaderSize + (int)r * FaceLayout.RegionStride + 1 + i * 2;
             return new Vector2(o[b], o[b + 1]);
         }
 

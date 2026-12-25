@@ -39,12 +39,12 @@ namespace VTuber.App
 
         float _screenW, _screenH;
 
-        float Scale => Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / 144f);
+        float Scale => Mathf.Clamp(_app.Settings.uiScale, 0.75f, 2f) * Mathf.Max(1f, Screen.dpi / Platform.NormalDpi);
 
         void Awake()
         {
             _app = GetComponent<AppMain>();
-            _landmarks = new float[NativeFace.HeaderSize + NativeFace.RegionCount * NativeFace.RegionStride];
+            _landmarks = new float[FaceLayout.HeaderSize + FaceLayout.RegionCount * FaceLayout.RegionStride];
             _white = Texture2D.whiteTexture;
         }
 
@@ -53,7 +53,7 @@ namespace VTuber.App
             if (_app.TestMode) return;
             if (Input.GetKeyDown(KeyCode.Tab) || (Input.GetKeyDown(KeyCode.Escape) && _panelOpen))
                 _panelOpen = !_panelOpen;
-            if (Input.GetKeyDown(KeyCode.O) && (Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand)))
+            if (Input.GetKeyDown(KeyCode.O) && Platform.ShortcutKeyHeld)
                 _app.PickAvatar();
             if ((_deviceRefresh -= Time.unscaledDeltaTime) <= 0f)
             {
@@ -95,7 +95,7 @@ namespace VTuber.App
                 FontSource = "Noto Sans JP (bundled)";
                 return font;
             }
-            font = Font.CreateDynamicFontFromOSFont(new[] { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue" }, 14);
+            font = Font.CreateDynamicFontFromOSFont(Platform.JapaneseFonts, 14);
             FontSource = CanDraw(font) ? "OS font" : "no usable font";
             return font;
         }
@@ -248,9 +248,9 @@ namespace VTuber.App
             _app.Tracker.CopyLandmarks(_landmarks, out int lw, out int lh);
             if (lw <= 0 || _landmarks[0] < 0.5f) return;
             var color = _app.Solver.Tracking ? new Color(0.3f, 1f, 0.6f, 0.9f) : new Color(1f, 0.5f, 0.3f, 0.9f);
-            for (int region = 0; region < NativeFace.RegionCount; region++)
+            for (int region = 0; region < FaceLayout.RegionCount; region++)
             {
-                int b = NativeFace.HeaderSize + region * NativeFace.RegionStride;
+                int b = FaceLayout.HeaderSize + region * FaceLayout.RegionStride;
                 int n = (int)_landmarks[b];
                 for (int i = 0; i < n; i++)
                 {
@@ -291,9 +291,9 @@ namespace VTuber.App
             GUILayout.Label(a.WaitingForFileAccess ? "ファイルを読む許可を待っています…" : a.Loading ? "読み込み中…" : a.HasAvatar ? a.Title : "（未読み込み）");
             if (!a.Loading && !string.IsNullOrEmpty(a.Error)) GUILayout.Label(a.Error, _small);
             if (a.FileAccessDenied && GUILayout.Button("「ファイルとフォルダ」の設定を開く"))
-                Application.OpenURL("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders");
+                Platform.OpenPrivacySettings(PrivacyPage.Files);
             if (!string.IsNullOrEmpty(a.LoadedPath)) GUILayout.Label(a.LoadedPath, _small);
-            if (GUILayout.Button("VRMを開く… (⌘O)", GUILayout.Height(32))) _app.PickAvatar();
+            if (GUILayout.Button("VRMを開く… (" + Platform.OpenShortcut + ")", GUILayout.Height(32))) _app.PickAvatar();
             Note("VRM 0.x / 1.0 のどちらも読み込めます。選んだモデルは次回起動時にも自動で読み込みます。");
 
             Section("表情（キー 1〜6）");
@@ -537,7 +537,7 @@ namespace VTuber.App
             Section("表示");
             s.uiScale = Slider("設定画面の大きさ", s.uiScale, 0.75f, 1.6f);
             Section("キー操作");
-            Note("Tab: 設定の表示／非表示　C: 正面を登録　1〜6: 表情　⌘O: VRMを開く");
+            Note("Tab: 設定の表示／非表示　C: 正面を登録　1〜6: 表情　" + Platform.OpenShortcut + ": VRMを開く");
             Section("設定ファイル");
             GUILayout.Label(AppSettings.FilePath, _small);
             Note("設定は変更から約1秒後と終了時に自動で保存されます。");
@@ -552,10 +552,10 @@ namespace VTuber.App
                 _app.ShowNotice("設定を初期値に戻しました");
             }
             Section("カメラとマイクの許可");
-            Note("映像や音声が来ないときは、システム設定 → プライバシーとセキュリティ → カメラ／マイク で、このアプリを許可してください。");
+            Note(Platform.PrivacyHelp);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("カメラの設定を開く")) Application.OpenURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera");
-            if (GUILayout.Button("マイクの設定を開く")) Application.OpenURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+            if (GUILayout.Button("カメラの設定を開く")) Platform.OpenPrivacySettings(PrivacyPage.Camera);
+            if (GUILayout.Button("マイクの設定を開く")) Platform.OpenPrivacySettings(PrivacyPage.Microphone);
             GUILayout.EndHorizontal();
         }
 

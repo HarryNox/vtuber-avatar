@@ -83,7 +83,7 @@ namespace VTuber.Avatar
                 Error = e is FileNotFoundException || e is DirectoryNotFoundException
                     ? "VRMファイルが見つかりません: " + path
                     : FileAccessDenied
-                        ? "VRMファイルを読む許可がありません（" + Path.GetFileName(path) + "）。⌘O でファイルを選び直すか、システム設定 → プライバシーとセキュリティ → ファイルとフォルダ で「VTuber Avatar」の「書類」フォルダをオンにしてください"
+                        ? "VRMファイルを読む許可がありません（" + Path.GetFileName(path) + "）。" + Platform.FileAccessHelp
                         : "VRMファイルを読めませんでした: " + e?.Message;
                 return false;
             }

@@ -40,7 +40,7 @@ namespace VTuber.Tracking
         readonly float[][] _history = { new float[2 * TotalPoints], new float[2 * TotalPoints], new float[2 * TotalPoints] };
         readonly int[] _historyPoints = new int[3];
         int _historyCount;
-        const int TotalPoints = NativeFace.RegionCount * NativeFace.MaxPoints;
+        const int TotalPoints = FaceLayout.RegionCount * FaceLayout.MaxPoints;
 
         public TrackingStatsWindow(int capacity) => _entries = new Entry[capacity];
 
@@ -70,9 +70,9 @@ namespace VTuber.Tracking
                 _historyPoints[1] = _historyPoints[0];
                 int n = 0;
                 float inv = 1f / o.EyeDistancePixels;
-                for (int r = 0; r < NativeFace.RegionCount; r++)
+                for (int r = 0; r < FaceLayout.RegionCount; r++)
                 {
-                    int b = NativeFace.HeaderSize + r * NativeFace.RegionStride;
+                    int b = FaceLayout.HeaderSize + r * FaceLayout.RegionStride;
                     int count = (int)output[b];
                     for (int i = 0; i < count; i++)
                     {

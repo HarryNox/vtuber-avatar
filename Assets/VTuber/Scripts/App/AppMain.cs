@@ -38,21 +38,16 @@ namespace VTuber.App
         float _noticeTimer;
         float _fpsTimer;
         int _fpsFrames;
+        bool _picking;
 
         void Awake()
         {
-            // The player starts in the folder that holds the app. If that is inside Documents/Desktop/Downloads, Apple Vision's
-            // model loader (which reads the working directory) waits on the folder privacy prompt and tracking never starts.
-            try
-            {
-                System.IO.Directory.CreateDirectory(Application.persistentDataPath);
-                System.IO.Directory.SetCurrentDirectory(Application.persistentDataPath);
-            }
+            try { Platform.PrepareWorkingDirectory(); }
             catch (Exception e) { Debug.LogWarning("Could not change the working directory: " + e.Message); }
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-vtNoActivity") < 0)
-                try { NativeFace.VT_BeginLatencyCriticalActivity(); }
-            catch (Exception e) { Debug.LogWarning("App Nap could not be disabled: " + e.Message); }
+                try { Platform.KeepFullSpeedInBackground(); }
+                catch (Exception e) { Debug.LogWarning("The app may slow down in the background: " + e.Message); }
             var args = Environment.GetCommandLineArgs();
             int settingsArg = Array.IndexOf(args, "-vtSettings");
             if (settingsArg >= 0 && settingsArg + 1 < args.Length) SettingsPath = args[settingsArg + 1];
@@ -85,7 +80,7 @@ namespace VTuber.App
             BodySolver.ResetReference(Settings.calibration);
             if (TestMode) return;
 
-            try { NativeFace.VT_RequestCameraAndMicrophone(); }
+            try { Platform.RequestCameraAndMicrophone(); }
             catch (Exception e) { Debug.LogWarning(e.Message); }
             Tracker.StartCamera(Settings.cameraDevice, Settings.cameraWidth, Settings.cameraHeight, Settings.cameraFps);
             if (Settings.lipSyncMode != LipSyncMode.CameraOnly) LipSync.StartMicrophone(Settings.micDevice);
@@ -107,11 +102,14 @@ namespace VTuber.App
             return ok;
         }
 
-        public void PickAvatar()
+        public async void PickAvatar()
         {
+            if (_picking) return;
+            _picking = true;
             string path = null;
-            try { path = NativeFace.OpenFileDialog("VRMファイルを選択してください", "vrm"); }
+            try { path = await Platform.PickFile("VRMファイルを選択してください", "vrm"); }
             catch (Exception e) { ShowNotice("ファイル選択を開けません: " + e.Message, 5f); }
+            finally { _picking = false; }
             if (!string.IsNullOrEmpty(path)) _ = LoadAvatar(path);
         }
 
@@ -162,7 +160,7 @@ namespace VTuber.App
         {
             float dt = Time.deltaTime;
             if (Avatar.WaitingForFileAccess)
-                ShowNotice("VRMファイルを読む許可を macOS に求めています。表示されたダイアログで「許可」を押してください（ダイアログが見つからない場合は ⌘O でファイルを選び直せます）", 0.5f);
+                ShowNotice(Platform.FileAccessWait, 0.5f);
             _fpsTimer += Time.unscaledDeltaTime;
             _fpsFrames++;
             if (_fpsTimer >= 1f)

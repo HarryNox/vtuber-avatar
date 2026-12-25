@@ -19,11 +19,5 @@ namespace VTuber.Tracking
         public static bool BodyDepth3D = true;
         // Push the hands and elbows out of the torso and head.
         public static bool BodyCollision = true;
-
-        public static void ApplyNative()
-        {
-            NativeFace.VT_SetOption((int)FaceOption.Enhance, Enhance ? 1f : 0f);
-            NativeFace.VT_SetOption((int)FaceOption.DenoiseFrom, Enhance ? 2.8f : 0f);
-        }
     }
 }
