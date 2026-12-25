@@ -14,7 +14,7 @@ export default tseslint.config(
     languageOptions: {
       globals: { console: 'readonly', process: 'readonly', fetch: 'readonly', Buffer: 'readonly', setTimeout: 'readonly', URL: 'readonly',
         window: 'readonly', document: 'readonly', performance: 'readonly', Image: 'readonly',
-        atob: 'readonly', createImageBitmap: 'readonly', Blob: 'readonly', OffscreenCanvas: 'readonly', innerWidth: 'readonly' },
+        atob: 'readonly', setInterval: 'readonly', navigator: 'readonly', DOMException: 'readonly', createImageBitmap: 'readonly', Blob: 'readonly', OffscreenCanvas: 'readonly', innerWidth: 'readonly' },
     },
   },
 );

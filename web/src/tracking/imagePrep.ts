@@ -3,7 +3,7 @@ import { clamp, lerp } from './math';
 type Source = CanvasImageSource & TexImageSource;
 
 const PATCH = 64;
-const MAX_GAIN = 3;
+const MAX_GAIN = 5;
 const TARGET_BRIGHTNESS = 105;
 const DARK_BELOW = 72;
 /** これより暗いと信号がほとんど無く、明るくしてもノイズが増えるだけになる。 */

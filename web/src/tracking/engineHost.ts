@@ -23,11 +23,12 @@ export class EngineHost {
 
   private constructor(readonly role: EngineRole) {}
 
-  static async create(role: EngineRole, pose: PoseModel, base: string, forceMain = false): Promise<EngineHost> {
+  static async create(role: EngineRole, pose: PoseModel, base: string, options: { forceMain: boolean; cpu: string }): Promise<EngineHost> {
     const host = new EngineHost(role);
-    if (!forceMain && typeof Worker !== 'undefined' && workerCanRender()) {
+    if (!options.forceMain && typeof Worker !== 'undefined' && workerCanRender()) {
       try {
         const init = await engineInit(role, pose, base, true);
+        if (options.cpu.includes(role)) init.delegate = 'CPU';
         await host.startWorker({ type: 'init', init });
         return host;
       } catch (e) {
@@ -38,6 +39,7 @@ export class EngineHost {
     }
     host.onWorker = false;
     const init = await engineInit(role, pose, base, false);
+    if (options.cpu.includes(role)) init.delegate = 'CPU';
     try {
       host.engine = await createEngine(init);
     } catch (e) {
@@ -116,10 +118,10 @@ export class EngineHost {
       try {
         const result = this.engine?.process(bitmap, width, height, time, options);
         this.errors = 0;
+        this.busy = false;
         if (result) this.onResult(result);
       } finally {
         bitmap.close();
-        this.busy = false;
       }
     } catch (e) {
       this.busy = false;

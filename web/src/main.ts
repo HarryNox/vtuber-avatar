@@ -23,7 +23,7 @@ try {
   const settings = shared ? decodeSettings(decodeHash(shared)) : loadSettings();
   if (obs) settings.background = 'transparent';
   document.documentElement.classList.toggle('obs', obs);
-  const app = new App(settings, new URL('./', location.href.split(/[?#]/)[0]).href, { persist: !obs && !shared, forceMain: params.has('mainthread') });
+  const app = new App(settings, new URL('./', location.href.split(/[?#]/)[0]).href, { persist: !obs && !shared, forceMain: params.has('mainthread'), cpu: params.get('cpu') ?? '' });
   new Ui(app, container, obs);
   if (params.has('debug')) exposeState(app);
   app.run();

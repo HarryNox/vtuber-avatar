@@ -1,7 +1,8 @@
 // ブラウザでの通しの動作確認。
 // 使い方: node tools/e2e.mjs <素材フォルダ> <出力フォルダ> [URL（省略時は dist）] [確認の名前,...]
-// 素材: person.mjpeg（顔・上半身・手が映った動画）, voice.wav, vrm0.vrm, vrm1.vrm, private.vrm（任意）
+// 素材: person.mjpeg（顔・上半身・手が映った動画）, voice.wav, vrm0.vrm, vrm1.vrm, private.vrm（任意）, dark.mjpeg / edge.mjpeg / gone.mjpeg（任意）
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { launch, open, serve, sleep, until } from './browser.mjs';
 
@@ -246,6 +247,65 @@ const TESTS = {
     const b = await p.page.locator('.progress').textContent();
     check('遅い回線で進み具合が進む', /\d+%/.test(a) && a !== b, `${a.slice(0, 40)} → ${b.slice(0, 40)}`);
     await p.context.close();
+  },
+
+  /** 暗い・画面の端で切れる・途中で人がいなくなる映像。 */
+  async conditions() {
+    for (const [file, name] of [['dark.mjpeg', '暗い映像'], ['edge.mjpeg', '顔が端で切れる映像'], ['gone.mjpeg', '途中でいなくなる映像']]) {
+      if (!existsSync(asset(file))) continue;
+      const other = await launch({ video: asset(file), audio: asset('voice.wav') });
+      try {
+        const p = await open(other, server.url);
+        await loaded(p);
+        await p.page.click(START);
+        await until('認識の開始', async () => (await p.read()).engine === 'ready');
+        await until('顔', async () => (await p.read()).tracking, 20_000);
+        const a = [];
+        for (let i = 0; i < 100; i++) {
+          a.push(await p.read());
+          await sleep(100);
+        }
+        await shot(p.page, file.replace('.mjpeg', ''));
+        const s = a.at(-1).stats, step = Math.max(...a.slice(1).map((x, i) => Math.abs(x.head.yaw - a[i].head.yaw)));
+        const detail = `見失い ${f(s.lost * 100)}% 明るさ ${f(s.brightness, 0)} 補正 ${f(s.gain)} 倍 質 ${f(s.quality, 2)} 0.1 秒の最大の動き ${f(step)}°`;
+        if (file === 'gone.mjpeg') {
+          const away = a.filter((x) => x.lost > 1.5);
+          check(`${name}: 正面へ戻り、また追跡する`, away.length > 0 && away.every((x) => Math.abs(x.pose.headYaw) < 2) && a.some((x) => x.tracking), detail);
+        } else {
+          check(`${name}でも追跡が続く`, s.lost < 0.1, detail);
+        }
+        noTrouble(name, p);
+      } finally {
+        await other.close();
+      }
+    }
+  },
+
+  /** 段階ごとの速さ。ほかの重い処理が動いていないときに測る。 */
+  async speed(browser) {
+    for (const [quality, cpu = ''] of [['high'], ['high', 'face'], ['high', 'body'], ['high', 'face,body'], ['low'], ['auto']]) {
+      const p = await open(browser, server.url, { query: `?debug=1&cpu=${cpu}` });
+      await loaded(p);
+      await p.page.evaluate((q) => {
+        const { app } = window.vtuber;
+        app.settings.quality = q;
+        app.governor.setQuality(q);
+      }, quality);
+      await p.page.click(START);
+      await ready(p);
+      await sleep(quality === 'auto' ? 8000 : 2500);
+      const a = [];
+      for (let i = 0; i < 6; i++) {
+        a.push(await p.read());
+        await sleep(1000);
+      }
+      const mean = (g) => a.reduce((n, s) => n + g(s), 0) / a.length;
+      const face = mean((s) => s.fps.face), render = mean((s) => s.fps.render);
+      const detail = `描画 ${f(render)} 顔 ${f(face)} 体と手 ${f(mean((s) => s.fps.body))} カメラ ${f(mean((s) => s.camera.fps))} fps / 処理 顔 ${f(mean((s) => s.ms.face))} 体と手 ${f(mean((s) => s.ms.body))} ms / 段階 ${a.at(-1).level} / PC の負荷 ${f(loadavg()[0])}`;
+      if (quality === 'auto') check('自動の画質で、顔・体・手を動かしながら 30 fps 以上で描く', render >= 30, detail);
+      else console.log(`      ${quality}${cpu && `（CPU: ${cpu}）`}: ${detail}`);
+      await p.context.close();
+    }
   },
 };
 

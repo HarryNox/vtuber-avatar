@@ -20,8 +20,8 @@ export const PROFILES: readonly Profile[] = [
   { analysisWidth: 1280, pose: 'full', bodyInterval: 0, handEvery: 1, faceInterval: 0, maxPixelRatio: 2, maxFps: 60 },
   { analysisWidth: 960, pose: 'full', bodyInterval: 45, handEvery: 1, faceInterval: 0, maxPixelRatio: 1.5, maxFps: 60 },
   { analysisWidth: 640, pose: 'lite', bodyInterval: 60, handEvery: 1, faceInterval: 0, maxPixelRatio: 1.25, maxFps: 60 },
-  { analysisWidth: 640, pose: 'lite', bodyInterval: 95, handEvery: 2, faceInterval: 30, maxPixelRatio: 1, maxFps: 30 },
-  { analysisWidth: 480, pose: 'lite', bodyInterval: 160, handEvery: 2, faceInterval: 45, maxPixelRatio: 0.75, maxFps: 30 },
+  { analysisWidth: 640, pose: 'lite', bodyInterval: 95, handEvery: 2, faceInterval: 0, maxPixelRatio: 1, maxFps: 30 },
+  { analysisWidth: 480, pose: 'lite', bodyInterval: 160, handEvery: 2, faceInterval: 30, maxPixelRatio: 0.75, maxFps: 30 },
 ];
 
 const FIXED: Record<Exclude<Quality, 'auto'>, number> = { high: 0, medium: 1, low: 3 };
@@ -38,6 +38,10 @@ export interface LoadSample {
 const DOWN_AFTER = 2;
 const UP_AFTER = 8;
 const MAX_UP_AFTER = 120;
+/** 認識がこの速さ（コマ/秒）あれば、画質を落としてまで速くはしない。 */
+const ENOUGH_FACE = 20;
+/** 段階を下げた効果を見るまでの時間と、効果が無かったときに認識の遅さを理由に下げない時間（秒）。 */
+const TRIAL = 4, NO_TRIAL = 60;
 
 /** 1 秒ごとの速さを見て、重ければ段階を下げ、余裕が続けば戻す。 */
 export class Governor {
@@ -46,6 +50,9 @@ export class Governor {
   private good = 0;
   private upAfter = UP_AFTER;
   private sinceUp = Infinity;
+  /** 認識が遅いために段階を下げたときの、下げる前の速さ。 */
+  private trial: { fps: number; left: number } | null = null;
+  private noTrial = 0;
 
   constructor(private readonly startLevel: number) {
     this.level = startLevel;
@@ -55,6 +62,8 @@ export class Governor {
     this.level = q === 'auto' ? this.startLevel : FIXED[q];
     this.bad = this.good = 0;
     this.upAfter = UP_AFTER;
+    this.trial = null;
+    this.noTrial = 0;
   }
 
   profile(s: { targetFps: number }): Profile {
@@ -72,12 +81,25 @@ export class Governor {
     this.sinceUp++;
     const expected = Math.min(v.cameraFps, 1000 / Math.max(1, PROFILES[this.level]!.faceInterval));
     const slowRender = v.renderFps < v.targetFps * 0.75;
-    const slowFace = v.faceFps > 0 && v.faceFps < Math.min(24, expected * 0.8);
+    this.noTrial--;
+    if (this.trial && --this.trial.left <= 0) {
+      // ほかのアプリの負荷などが原因なら、段階を下げても認識は速くならない。画質だけが落ちるので元に戻す。
+      const useless = !slowRender && v.faceFps < this.trial.fps * 1.1;
+      this.trial = null;
+      if (useless && this.level > 0) {
+        this.level--;
+        this.bad = this.good = 0;
+        this.noTrial = NO_TRIAL;
+        return true;
+      }
+    }
+    const slowFace = this.noTrial <= 0 && !this.trial && v.faceFps > 0 && v.faceFps < Math.min(ENOUGH_FACE, expected * 0.7);
     if (slowRender || slowFace) {
       this.good = 0;
       if (++this.bad >= DOWN_AFTER && this.level < PROFILES.length - 1) {
         // 戻した直後にまた重くなったなら、次に戻すまでの時間を延ばして、行き来を防ぐ。
         if (this.sinceUp < 20) this.upAfter = Math.min(MAX_UP_AFTER, this.upAfter * 2);
+        this.trial = slowRender ? null : { fps: v.faceFps, left: TRIAL };
         this.level++;
         this.bad = 0;
         return true;

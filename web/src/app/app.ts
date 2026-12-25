@@ -82,6 +82,8 @@ export class App {
   private bodyModel: PoseModel | null = null;
   private bodyLoading = false;
   private bodyCount = 0;
+  /** いちばん新しい映像の時刻。 */
+  private frameTime = 0;
   private lastFaceSubmit = 0;
   private lastBodySubmit = 0;
   private lastFrame = 0;
@@ -93,7 +95,7 @@ export class App {
   private avatarVersion = 0;
   private hands: { list: ReturnType<typeof observeBody>['hands']; time: number; width: number; height: number } = { list: [], time: 0, width: 0, height: 0 };
 
-  constructor(public settings: Settings, private readonly base: string, private readonly options: { persist: boolean; forceMain: boolean }) {
+  constructor(public settings: Settings, private readonly base: string, private readonly options: { persist: boolean; forceMain: boolean; cpu: string }) {
     this.face = new FaceSolver(settings.calibration);
     this.body.resetReference(settings.calibration);
     this.pose = this.face.update(settings, 0);
@@ -191,8 +193,11 @@ export class App {
     this.engineState = 'loading';
     this.onChange();
     try {
-      const [host] = await Promise.all([EngineHost.create('face', 'full', this.base, this.options.forceMain), this.prepareBody()]);
-      host.onResult = (r) => this.receiveFace(r as FaceRaw);
+      const [host] = await Promise.all([EngineHost.create('face', 'full', this.base, this.options), this.prepareBody()]);
+      host.onResult = (r) => {
+        this.receiveFace(r as FaceRaw);
+        this.submitFace();
+      };
       this.faceHost = host;
       this.engineState = 'ready';
     } catch (e) {
@@ -209,8 +214,11 @@ export class App {
     if (!this.bodyWanted || this.bodyLoading || this.bodyModel === model) return;
     this.bodyLoading = true;
     try {
-      const host = await EngineHost.create('body', model, this.base, this.options.forceMain);
-      host.onResult = (r) => this.receiveBody(r as BodyRaw);
+      const host = await EngineHost.create('body', model, this.base, this.options);
+      host.onResult = (r) => {
+        this.receiveBody(r as BodyRaw);
+        this.submitBody();
+      };
       this.bodyHost?.close();
       this.bodyHost = host;
     } catch (e) {
@@ -224,7 +232,7 @@ export class App {
   }
 
   private track(time: number): void {
-    const p = this.profile, video = this.camera.video;
+    this.frameTime = time;
     if (this.faceHost?.failed) {
       this.faceHost.close();
       this.faceHost = null;
@@ -237,20 +245,28 @@ export class App {
       this.bodyHost = null;
       this.onNotice('engineFailed');
     }
-    if (this.faceHost && time - this.lastFaceSubmit >= p.faceInterval) {
-      if (!this.faceHost.busy) this.lastFaceSubmit = time;
-      void this.faceHost.submit(video, p.analysisWidth, time, { gain: 0, pose: false, hands: false });
+    this.submitFace();
+    this.submitBody();
+  }
+
+  /** 最新の映像を顔の認識へ送る。映像が届いたときと、前の認識が終わったときに呼ぶ（終わるまでに届いた映像を無駄にしない）。 */
+  private submitFace(): void {
+    const p = this.profile, time = this.frameTime, host = this.faceHost;
+    if (!host || !this.camera.active || time <= this.lastFaceSubmit || time - this.lastFaceSubmit < p.faceInterval) return;
+    if (!host.busy) this.lastFaceSubmit = time;
+    void host.submit(this.camera.video, p.analysisWidth, time, { gain: 0, pose: false, hands: false });
+  }
+
+  private submitBody(): void {
+    const p = this.profile, time = this.frameTime, host = this.bodyHost, s = this.settings;
+    if (!host || !this.bodyWanted || !this.camera.active || time <= this.lastBodySubmit || time - this.lastBodySubmit < p.bodyInterval) return;
+    const wantHands = s.armsEnabled || s.fingersEnabled, pose = s.armsEnabled || s.upperBodyEnabled;
+    if (!host.busy) {
+      this.lastBodySubmit = time;
+      this.bodyCount++;
     }
-    if (this.bodyWanted && this.bodyHost && time - this.lastBodySubmit >= p.bodyInterval) {
-      const s = this.settings, wantHands = s.armsEnabled || s.fingersEnabled;
-      const pose = s.armsEnabled || s.upperBodyEnabled;
-      if (!this.bodyHost.busy) {
-        this.lastBodySubmit = time;
-        this.bodyCount++;
-      }
-      void this.bodyHost.submit(video, p.analysisWidth, time,
-        { gain: this.lastFace?.gain ?? 1, pose, hands: wantHands && (!pose || this.bodyCount % p.handEvery === 0) });
-    }
+    void host.submit(this.camera.video, p.analysisWidth, time,
+      { gain: this.lastFace?.gain ?? 1, pose, hands: wantHands && (!pose || this.bodyCount % p.handEvery === 0) });
   }
 
   private receiveFace(raw: FaceRaw): void {

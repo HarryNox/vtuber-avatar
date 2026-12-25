@@ -67,6 +67,22 @@ describe('負荷の調整', () => {
     expect(g.level).toBe(0);
   });
 
+  it('段階を下げても認識が速くならないときは、画質を元に戻す', () => {
+    const g = new Governor(0);
+    const levels = Array.from({ length: 60 }, () => {
+      g.sample('auto', { ...good, faceFps: 15 });
+      return g.level;
+    });
+    expect(Math.max(...levels)).toBe(1);
+    expect(levels.filter((l) => l === 0).length).toBeGreaterThan(50);
+  });
+
+  it('下げて認識が速くなれば、その段階を続ける', () => {
+    const g = new Governor(0);
+    for (let i = 0; i < 9; i++) g.sample('auto', { ...good, faceFps: g.level === 0 ? 14 : 26 });
+    expect(g.level).toBe(1);
+  });
+
   it('手動の画質では自動で変わらない', () => {
     const g = new Governor(0);
     g.setQuality('high');

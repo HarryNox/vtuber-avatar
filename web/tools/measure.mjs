@@ -70,5 +70,13 @@ for (const file of process.argv.slice(2)) {
       console.log(`    ${part.padEnd(5)}: 倍率 ${r.gain.toFixed(2)} 遅れ ${r.lag.toFixed(0)} ms 遅れを除いた誤差 ${r.error.toFixed(2)}° 真値との差 ${r.rmse.toFixed(2)}°`);
     }
   }
+  // 真横を向いて見失うときと戻るときに、頭が急に跳ばないか。
+  const side = rows.findIndex((r) => r.part === 'turn');
+  if (side >= 0) {
+    const out = series['アバター'].slice(side * RENDER).map((x) => x.yaw), part = rows.slice(side);
+    const speed = Math.max(...out.slice(1).map((x, i) => Math.abs(x - out[i]) * 30 * RENDER));
+    const seen = part.filter((r) => r.face.found).map((r) => Math.abs(r.truth.yaw));
+    console.log(`  真横まで: 検出 ${seen.length}/${part.length} 検出できた最大の角度 ${Math.max(...seen).toFixed(0)}° アバターの最大の角度 ${Math.max(...out.map(Math.abs)).toFixed(0)}° 最大の速さ ${speed.toFixed(0)}°/秒（真値は ${(85 * 2 * Math.PI * 0.25).toFixed(0)}°/秒）`);
+  }
 }
 await server.close();

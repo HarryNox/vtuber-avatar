@@ -1,7 +1,7 @@
 import { BufferGeometry, Euler, Float32BufferAttribute, Mesh, PerspectiveCamera, Scene, ShaderMaterial, Vector3, WebGLRenderer } from 'three';
 
 export interface Step {
-  part: 'still' | 'yaw' | 'pitch' | 'roll' | 'fast';
+  part: 'still' | 'yaw' | 'pitch' | 'roll' | 'fast' | 'turn';
   time: number;
   yaw: number;
   pitch: number;
@@ -19,15 +19,15 @@ interface SynthScene {
 const WIDTH = 1280, HEIGHT = 720;
 const FPS = 30;
 
-/** 静止 → 左右 → 上下 → かしげ → 速い左右、と動かす。角度は度。 */
+/** 静止 → 左右 → 上下 → かしげ → 速い左右 → 真横まで、と動かす。角度は度。 */
 export function sequence(): Step[] {
   const steps: Step[] = [];
-  const parts: [Step['part'], number, number, number][] = [['still', 5, 0, 0], ['yaw', 6, 20, 0.5], ['pitch', 6, 12, 0.5], ['roll', 6, 15, 0.5], ['fast', 5, 20, 1.2]];
+  const parts: [Step['part'], number, number, number][] = [['still', 5, 0, 0], ['yaw', 6, 20, 0.5], ['pitch', 6, 12, 0.5], ['roll', 6, 15, 0.5], ['fast', 5, 20, 1.2], ['turn', 8, 85, 0.25]];
   for (const [part, seconds, size, hz] of parts)
     for (let i = 0; i < seconds * FPS; i++) {
       const v = size * Math.sin((2 * Math.PI * hz * i) / FPS);
       steps.push({
-        part, time: 1 + (steps.length * 1000) / FPS, yaw: part === 'yaw' || part === 'fast' ? v : 0, pitch: part === 'pitch' ? v : 0, roll: part === 'roll' ? v : 0,
+        part, time: 1 + (steps.length * 1000) / FPS, yaw: part === 'yaw' || part === 'fast' || part === 'turn' ? v : 0, pitch: part === 'pitch' ? v : 0, roll: part === 'roll' ? v : 0,
       });
     }
   return steps;
