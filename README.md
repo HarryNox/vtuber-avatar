@@ -191,7 +191,7 @@ VRM に設定された揺れもの（SpringBone）を毎フレーム、描画の
 
 インストールせずに、URL を開くだけで動くブラウザ版です。ソースは `web/` にあります（Vite + TypeScript、three.js、three-vrm、MediaPipe）。
 
-**公開先: https://vtuber-avatar.pages.dev/**
+**公開先: https://vtuber-avatar-harrynox.pages.dev/**
 
 - 顔・上半身・腕・手指の追跡、マイクの「あいうえお」、キャリブレーション、各部の感度など、上のアプリと同じ考え方で動きます
 - 映像・音声・VRM ファイルはブラウザの中だけで処理し、どこにも送信しません（ページの設定でも、ほかのサイトへの通信を禁止しています）
@@ -224,7 +224,7 @@ npm ci
 npm run dev      # 開発用サーバー
 npm run check    # 型チェック・lint・単体テスト
 npm run build    # dist/ に公開用のファイルを作る
-npx wrangler pages deploy dist --project-name vtuber-avatar   # Cloudflare Pages へ公開
+npx wrangler pages deploy dist --project-name vtuber-avatar-harrynox --branch main   # Cloudflare Pages へ公開
 ```
 
 動作確認用の `tools/` には、偽のカメラ映像で画面を通しで確認する `e2e.mjs`、角度の分かっている映像で追従と揺れを測る `synth.mjs` と `measure.mjs` があります。人物の動画やモデルは、リポジトリに含めていません。

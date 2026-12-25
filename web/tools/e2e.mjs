@@ -231,6 +231,19 @@ const TESTS = {
     await q.context.close();
   },
 
+  /** 認識の準備が一度失敗しても、自動でやり直して動く。 */
+  async retry(browser) {
+    const p = await open(browser, server.url);
+    let failed = 0;
+    await p.context.route(/face_landmarker|pose_landmarker/, (r) => (failed++ < 4 ? r.abort() : r.continue()));
+    await loaded(p);
+    await p.page.click(START);
+    const s = await ready(p);
+    await until('体', async () => (await p.read()).bodyFound, 30_000);
+    check('認識の準備に失敗しても、やり直して動く', failed > 4 && s.tracking, `失敗させた回数 ${Math.min(failed, 4)}`);
+    await p.context.close();
+  },
+
   /** 回線が遅いときに、進み具合を表示する。 */
   async slow(browser) {
     const p = await open(browser, 'about:blank', { allow: [], query: '' });

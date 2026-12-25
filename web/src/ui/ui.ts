@@ -201,12 +201,14 @@ export class Ui {
 
   private show(key: NoticeKey, detail?: string): void {
     const text = pick(NOTICES[key], this.app.settings.language);
-    const failed = ['engineFailed', 'storageFailed', 'calibrationFailed', 'noFace', 'copyFailed'].includes(key);
+    const failed = ['engineFailed', 'bodyFailed', 'storageFailed', 'calibrationFailed', 'noFace', 'copyFailed'].includes(key);
     this.toast(detail ? `${text} ${detail}` : text, failed ? 6 : key === 'autoCalibrated' ? 5 : 2.5, failed);
   }
 
   private toast(text: string, seconds: number, warn = false): void {
     if (this.obs) return;
+    // 注意を出している間は、ふつうのお知らせで消さない。
+    if (!warn && this.notice.matches('.warn.visible')) return;
     this.notice.textContent = text;
     this.notice.classList.toggle('warn', warn);
     this.notice.classList.add('visible');
@@ -217,6 +219,9 @@ export class Ui {
   // ---- 操作
 
   private bindKeys(): void {
+    window.addEventListener('pointerdown', () => {
+      if (this.app.mic.suspended) this.app.mic.resume();
+    });
     window.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       const target = e.target as HTMLElement;

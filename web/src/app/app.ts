@@ -22,7 +22,7 @@ import { defaultCalibration, defaultSettings, saveSettings, type Settings } from
 
 export type NoticeKey =
   | 'calibrating' | 'calibrated' | 'autoCalibrated' | 'calibrationFailed' | 'noFace' | 'avatarLoaded' | 'settingsReset'
-  | 'engineFailed' | 'storageFailed' | 'urlCopied' | 'copyFailed' | 'forgotten';
+  | 'engineFailed' | 'bodyFailed' | 'storageFailed' | 'urlCopied' | 'copyFailed' | 'forgotten';
 
 export type EngineState = 'idle' | 'loading' | 'ready' | 'failed';
 
@@ -32,6 +32,8 @@ export interface LoadState {
   progress: number | null;
   problem: VrmProblem | null;
 }
+
+const MAX_BODY_FAILURES = 2;
 
 /** 1 秒ごとに数え直す速さの計測。 */
 class RateMeter {
@@ -81,6 +83,7 @@ export class App {
   private bodyHost: EngineHost | null = null;
   private bodyModel: PoseModel | null = null;
   private bodyLoading = false;
+  private bodyFailures = 0;
   private bodyCount = 0;
   /** いちばん新しい映像の時刻。 */
   private frameTime = 0;
@@ -191,9 +194,15 @@ export class App {
   private async prepareEngines(): Promise<void> {
     if (this.engineState === 'loading' || this.engineState === 'ready') return;
     this.engineState = 'loading';
+    this.bodyFailures = 0;
     this.onChange();
+    const create = (): Promise<EngineHost> => EngineHost.create('face', 'full', this.base, this.options);
     try {
-      const [host] = await Promise.all([EngineHost.create('face', 'full', this.base, this.options), this.prepareBody()]);
+      // 通信の途切れなど一時的な失敗もあるので、一度だけ自動でやり直す。
+      const [host] = await Promise.all([create().catch((e: unknown) => {
+        console.warn('認識の準備をやり直します:', e);
+        return create();
+      }), this.prepareBody()]);
       host.onResult = (r) => {
         this.receiveFace(r as FaceRaw);
         this.submitFace();
@@ -211,7 +220,7 @@ export class App {
   /** 体と手の認識を用意する。段階が変わって別のモデルが要るときは、新しい方ができてから入れ替える。 */
   private async prepareBody(): Promise<void> {
     const model = this.profile.pose;
-    if (!this.bodyWanted || this.bodyLoading || this.bodyModel === model) return;
+    if (!this.bodyWanted || this.bodyLoading || this.bodyModel === model || this.bodyFailures >= MAX_BODY_FAILURES) return;
     this.bodyLoading = true;
     try {
       const host = await EngineHost.create('body', model, this.base, this.options);
@@ -221,12 +230,12 @@ export class App {
       };
       this.bodyHost?.close();
       this.bodyHost = host;
-    } catch (e) {
-      // 体が使えなくても顔だけで動けるので、全体は止めない。
-      console.error(e);
-      this.onNotice('engineFailed');
-    } finally {
       this.bodyModel = model;
+    } catch (e) {
+      // 体が使えなくても顔だけで動けるので、全体は止めない。準備は 1 秒ごとの確認のときにやり直す。
+      console.error(e);
+      if (++this.bodyFailures >= MAX_BODY_FAILURES) this.onNotice('bodyFailed');
+    } finally {
       this.bodyLoading = false;
     }
   }
@@ -243,7 +252,8 @@ export class App {
     if (this.bodyHost?.failed) {
       this.bodyHost.close();
       this.bodyHost = null;
-      this.onNotice('engineFailed');
+      this.bodyModel = null;
+      if (++this.bodyFailures >= MAX_BODY_FAILURES) this.onNotice('bodyFailed');
     }
     this.submitFace();
     this.submitBody();

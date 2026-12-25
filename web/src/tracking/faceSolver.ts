@@ -82,11 +82,6 @@ export class FaceSolver {
     return this.calibrationLeft > 0;
   }
 
-  /** 平滑化した頭の角度（度、キャリブレーションからの差）。計測用。 */
-  get filteredHead(): { yaw: number; pitch: number; roll: number } {
-    return { yaw: this.yaw.value, pitch: this.pitch.value, roll: this.roll.value };
-  }
-
   resetReference(c: Calibration): void {
     this.eyeRefL = c.eyeLeft;
     this.eyeRefR = c.eyeRight;

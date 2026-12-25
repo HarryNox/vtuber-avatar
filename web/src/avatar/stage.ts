@@ -76,14 +76,6 @@ export class Stage {
     this.ambient.intensity = Math.PI * s.ambient ** 2.2;
     this.renderer.render(this.scene, this.camera);
   }
-
-  /** 直前に描いた絵の一点の色（計測用）。 */
-  readPixel(x: number, y: number): [number, number, number, number] {
-    const gl = this.renderer.getContext();
-    const out = new Uint8Array(4);
-    gl.readPixels(Math.round(x * this.canvas.width), Math.round((1 - y) * this.canvas.height), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
-    return [out[0]!, out[1]!, out[2]!, out[3]!];
-  }
 }
 
 /** yaw 0 = 正面から、+ = 画面の右から。pitch + = 上から。 */

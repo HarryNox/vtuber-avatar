@@ -15,7 +15,7 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => {
-    if (['error', 'warning'].includes(m.type()) && !/^(INFO|W\d{4}|I\d{4})/.test(m.text())) errors.push(m.text().slice(0, 200));
+    if (['error', 'warning'].includes(m.type()) && !/^(INFO|W\d{4}|I\d{4}|WebGL: non-portable|\[JavaScript Warning: "WebGL)/.test(m.text())) errors.push(m.text().slice(0, 400));
   });
   await page.addInitScript((data) => {
     const canvas = document.createElement('canvas');
@@ -40,11 +40,17 @@ try {
   await page.click('button.big');
   try {
     await until('認識', async () => (await read()).tracking, 90_000);
-    await sleep(4000);
+    await until('体', async () => (await read()).bodyFound, 90_000);
+    await sleep(6000);
   } finally {
     const s = await read();
     await page.screenshot({ path: join(output, `${name}.png`) });
-    console.log(`${name} ${browser.version()}: 追跡 ${s.tracking} 体 ${s.bodyFound} 認識 ${s.engine} ${JSON.stringify(s.fps)} ${JSON.stringify(s.ms)} エラー: ${errors.slice(0, 5).join(' | ') || 'なし'}`);
+    const gl = await page.evaluate(() => {
+      const c = document.createElement('canvas').getContext('webgl2'), e = c?.getExtension('WEBGL_debug_renderer_info');
+      return c ? `${c.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : c.RENDERER)}` : 'WebGL2 なし';
+    });
+    const workers = page.workers().length;
+    console.log(`${name} ${browser.version()}: 追跡 ${s.tracking} 体 ${s.bodyFound} 認識 ${s.engine}（ワーカー ${workers}、${gl}、段階 ${s.level}） ${JSON.stringify(s.fps)} ${JSON.stringify(s.ms)} エラー: ${errors.slice(0, 5).join(' | ') || 'なし'}`);
   }
 } finally {
   await browser.close();

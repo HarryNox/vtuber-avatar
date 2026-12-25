@@ -4,7 +4,6 @@ export const RAD = 180 / Math.PI;
 export const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 export const clamp01 = (x: number): number => clamp(x, 0, 1);
 export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
-export const inverseLerp = (a: number, b: number, x: number): number => clamp01((x - a) / (b - a));
 export const smooth01 = (x: number): number => x * x * (3 - 2 * x);
 
 export function moveTowards(value: number, target: number, step: number): number {

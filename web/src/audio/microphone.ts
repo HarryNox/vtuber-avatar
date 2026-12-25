@@ -68,8 +68,10 @@ export class Microphone {
     return this.active;
   }
 
+  /** 止められている音声の処理を再開する。画面に触れた直後に呼ぶ（iPhone は電話などでも止まる）。 */
   resume(): void {
-    if (this.context?.state === 'suspended') void this.context.resume();
+    this.context ??= new AudioContext();
+    if (this.context.state !== 'running') void this.context.resume().catch(() => undefined);
   }
 
   stop(): void {
