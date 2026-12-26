@@ -39,6 +39,7 @@ namespace VTuber.App
         float _fpsTimer;
         int _fpsFrames;
         bool _picking;
+        bool _brokenArguments;
 
         void Awake()
         {
@@ -52,6 +53,14 @@ namespace VTuber.App
             int settingsArg = Array.IndexOf(args, "-vtSettings");
             if (settingsArg >= 0 && settingsArg + 1 < args.Length) SettingsPath = args[settingsArg + 1];
             TestMode = Array.IndexOf(args, "-vtTest") >= 0;
+            if (!TestMode && HasBrokenTestArguments(args))
+            {
+                _brokenArguments = true;
+                Debug.LogError("[VTuber] The arguments for the verification mode could not be read, so the app quits without opening the camera or the microphone.");
+                Application.Quit(3);
+                enabled = false;
+                return;
+            }
             Settings = AppSettings.Load(SettingsPath);
             QualitySettings.vSyncCount = 0;
             Application.runInBackground = true;
@@ -73,8 +82,16 @@ namespace VTuber.App
             if (TestMode) gameObject.AddComponent<TestRunner>();
         }
 
+        static bool HasBrokenTestArguments(string[] args)
+        {
+            for (int i = 1; i < args.Length; i++)
+                if (args[i].Contains("-vtTest") || args[i].Contains(" -vt")) return true;
+            return false;
+        }
+
         void Start()
         {
+            if (_brokenArguments) return;
             ApplySettings();
             UseTrackingBackend(Settings.trackingBackend);
             Debug.Log($"[VTuber] started: tracking {Tracker.BackendKind}, {SystemInfo.graphicsDeviceType} on {SystemInfo.graphicsDeviceName}, {SystemInfo.operatingSystem}");
@@ -248,7 +265,7 @@ namespace VTuber.App
 
         void OnApplicationQuit()
         {
-            if (!TestMode) Settings.Save(SettingsPath);
+            if (!TestMode && !_brokenArguments) Settings.Save(SettingsPath);
         }
     }
 }
