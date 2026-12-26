@@ -40,10 +40,23 @@ function Quoted([string[]]$items) { return ($items | ForEach-Object { if ($_ -ma
 function Measure-App([string]$name, [string[]]$options, [int]$limit, [switch]$Window) {
     $dir = Join-Path $Out $name
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $mode = if ($Window) { @("-screen-fullscreen", "0") } else { @("-batchmode") }
-    $all = $mode + @("-vtTest", "-vtOut", $dir, "-vtSettings", (Join-Path $dir "settings.json"), "-logFile", (Join-Path $dir "player.log"), "-vtVrm", $Vrm) + $options
+    # Typed on purpose: an array of one item that comes out of "if" turns into a plain string, and adding to it joins everything.
+    [string[]]$mode = if ($Window) { "-screen-fullscreen", "0" } else { "-batchmode" }
+    [string[]]$all = $mode + @("-vtTest", "-vtOut", $dir, "-vtSettings", (Join-Path $dir "settings.json"), "-logFile", (Join-Path $dir "player.log"), "-vtVrm", $Vrm) + $options
+    # Without -vtTest as an argument of its own the app starts normally and opens the camera and the microphone.
+    if ($all -cnotcontains "-vtTest" -or $all.Count -ne $mode.Count + 9 + $options.Count) { throw "The arguments of the app are broken, so it was not started: $($all.Count) arguments" }
+    if ($options -ccontains "-vtCamera" -and -not $Camera) { throw "The camera may only be opened with -Camera" }
     $p = Start-Process -FilePath $App -ArgumentList (Quoted $all) -PassThru
     $null = $p.Handle
+    # The verification mode writes test.log as soon as it starts. If it does not, stop the app at once.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-Path (Join-Path $dir "test.log")) -and -not $p.HasExited -and $watch.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path (Join-Path $dir "test.log"))) {
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+        Check "$name started" $false "the verification mode did not start, so the app was stopped"
+        Say "RESULT: stopped"
+        exit 1
+    }
     $done = $p.WaitForExit($limit * 1000)
     if (-not $done) { Stop-Process -Id $p.Id -Force }
     Check "$name finished" ($done -and $p.ExitCode -eq 0) $(if ($done) { "exit code $($p.ExitCode)" } else { "still running after $limit s" })
