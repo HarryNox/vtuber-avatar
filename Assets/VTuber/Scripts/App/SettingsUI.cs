@@ -217,13 +217,19 @@ namespace VTuber.App
 
             if (!string.IsNullOrEmpty(_app.Notice))
             {
-                float areaW = view.width;
                 var content = new GUIContent(_app.Notice);
+                float left = 0f, right = view.width;
+                bool bottom = view.height < sh;
+                // At the bottom of a narrow window the camera preview sits in the left corner; keep it visible.
+                var tex = _app.Tracker.SourceTexture;
+                if (bottom && _app.Settings.showCameraPreview && tex != null && tex.width >= 16)
+                    left = Mathf.Min(260f, view.width * 0.25f) + 10f;
+                float areaW = right - left;
                 float w = Mathf.Min(_notice.CalcSize(content).x + 20f, areaW - 20f);
                 float h = Mathf.Max(44f, _notice.CalcHeight(content, w));
                 // Above the panel of a narrow window, the upper part is the avatar's face.
-                float y = view.height < sh ? view.height - h - 8f : 64f;
-                GUI.Label(new Rect((areaW - w) * 0.5f, y, w, h), content, _notice);
+                float y = bottom ? view.height - h - 8f : 64f;
+                GUI.Label(new Rect(left + (areaW - w) * 0.5f, y, w, h), content, _notice);
             }
             GUI.matrix = saved;
         }
@@ -330,7 +336,7 @@ namespace VTuber.App
             if (!a.Loading && !string.IsNullOrEmpty(a.Error)) GUILayout.Label(a.Error, _small);
             if (a.FileAccessDenied && GUILayout.Button("「ファイルとフォルダ」の設定を開く"))
                 Platform.OpenPrivacySettings(PrivacyPage.Files);
-            if (!string.IsNullOrEmpty(a.LoadedPath)) GUILayout.Label(a.LoadedPath, _small);
+            if (!string.IsNullOrEmpty(a.LoadedPath)) GUILayout.Label(Platform.ShortPath(a.LoadedPath), _small);
             if (GUILayout.Button("VRMを開く… (" + Platform.OpenShortcut + ")", GUILayout.Height(32))) _app.PickAvatar();
             Note("VRM 0.x / 1.0 のどちらも読み込めます。選んだモデルは次回起動時にも自動で読み込みます。");
 
@@ -586,7 +592,7 @@ namespace VTuber.App
             Section("キー操作");
             Note("Tab: 設定の表示／非表示　C: 正面を登録　1〜6: 表情　" + Platform.OpenShortcut + ": VRMを開く");
             Section("設定ファイル");
-            GUILayout.Label(AppSettings.FilePath, _small);
+            GUILayout.Label(Platform.ShortPath(AppSettings.FilePath), _small);
             Note("設定は変更から約1秒後と終了時に自動で保存されます。");
             if (GUILayout.Button("すべての設定を初期値に戻す"))
             {

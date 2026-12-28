@@ -11,6 +11,25 @@ namespace VTuber
     // Everything outside tracking and video output that differs between operating systems.
     public static class Platform
     {
+        // Text shown on screen writes the home folder as "~" so that a screenshot or a stream does not show the user name.
+        public static string ShortPath(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('/', '\\');
+            if (home.Length < 2) return text;
+            var sb = new System.Text.StringBuilder(text.Length);
+            int i = 0;
+            while (true)
+            {
+                int at = text.IndexOf(home, i, StringComparison.OrdinalIgnoreCase);
+                bool whole = at >= 0 && (at + home.Length == text.Length || text[at + home.Length] == '/' || text[at + home.Length] == '\\');
+                if (at < 0) break;
+                sb.Append(text, i, at - i).Append(whole ? "~" : text.Substring(at, home.Length));
+                i = at + home.Length;
+            }
+            return sb.Append(text, i, text.Length - i).ToString();
+        }
+
 #if UNITY_EDITOR_OSX || (UNITY_STANDALONE_OSX && !UNITY_EDITOR)
         public const string OpenShortcut = "⌘O";
         // The OBS source that receives the transparent picture.

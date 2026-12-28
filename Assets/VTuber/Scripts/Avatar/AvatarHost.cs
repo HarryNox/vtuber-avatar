@@ -81,10 +81,10 @@ namespace VTuber.Avatar
                 var e = read.Exception?.GetBaseException();
                 FileAccessDenied = e is UnauthorizedAccessException || (e is IOException && e.Message.Contains("not permitted"));
                 Error = e is FileNotFoundException || e is DirectoryNotFoundException
-                    ? "VRMファイルが見つかりません: " + path
+                    ? "VRMファイルが見つかりません: " + Platform.ShortPath(path)
                     : FileAccessDenied
                         ? "VRMファイルを読む許可がありません（" + Path.GetFileName(path) + "）。" + Platform.FileAccessHelp
-                        : "VRMファイルを読めませんでした: " + e?.Message;
+                        : "VRMファイルを読めませんでした: " + Platform.ShortPath(e?.Message);
                 return false;
             }
             FileAccessDenied = false;
@@ -99,7 +99,7 @@ namespace VTuber.Avatar
             }
             catch (Exception e)
             {
-                Error = "VRMを読み込めませんでした: " + e.Message;
+                Error = "VRMを読み込めませんでした: " + Platform.ShortPath(e.Message);
                 Debug.LogException(e);
             }
             if (version != _loadVersion)
